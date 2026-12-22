@@ -46,3 +46,16 @@
 - Design-doc corrections needed: (1) combined a+v streams no longer exist broadly — see
   playback decision; (2) "combined stream usually 360p" obsolete; (3) Shaka/DASH unusable on
   iPhone Safari.
+- Frontend: Preact + Vite + plain CSS in `web/`, rebuilt from the mockup's look (its color
+  tokens, both themes), not its structure. Hash router (`#/search`, `#/watch/<id>`) so the
+  phone's back button works — no router dependency. Deps: preact + vite + @preact/preset-vite.
+- Search: `yt-dlp --flat-playlist -J "ytsearch15:<q>"` — one search = one yt-dlp job on the
+  shared mutex; results cached in SQLite 30 min; query regex-validated (printable text ≤120
+  chars), passed as an exec arg. Flat entries carry no thumbnails → standard
+  `i.ytimg.com/vi/{id}/mqdefault.jpg` (mqdefault has no letterboxing, unlike hqdefault).
+- No search-as-you-type: each keystroke would queue a yt-dlp run behind the single-job mutex;
+  submit-on-Enter instead.
+- Home screen lists `/api/recent` (last 20 rows of the videos table) — real content today;
+  Library tab arrives in step 3 with history, not as an empty stub.
+- Mockup chips (Like / Watch later / 720p / 1x / Captions) are v1 features per the design doc's
+  priority table → deliberately not built in step 2.

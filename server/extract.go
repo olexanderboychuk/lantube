@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// One yt-dlp job at a time; the rest queue on this mutex.
+// One yt-dlp job at a time (downloads AND searches); the rest queue on this mutex.
 var (
-	extractMu     sync.Mutex
+	ytdlpMu       sync.Mutex
 	downloadFn          = ytFetch // swapped in tests
 	videosDir           = "videos"
 	cacheMaxBytes int64 = 1500 << 20
@@ -144,8 +144,8 @@ func ensureVideo(store *Store, id string) (ytInfo, string, error) {
 	if info, path, ok := store.cachedVideo(id); ok && fileExists(path) {
 		return info, path, nil
 	}
-	extractMu.Lock()
-	defer extractMu.Unlock()
+	ytdlpMu.Lock()
+	defer ytdlpMu.Unlock()
 	if info, path, ok := store.cachedVideo(id); ok && fileExists(path) {
 		return info, path, nil
 	}

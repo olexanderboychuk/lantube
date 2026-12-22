@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 )
 
 type streamResp struct {
@@ -69,5 +70,37 @@ func handleStream(store *Store) http.HandlerFunc {
 			return
 		}
 		http.ServeFile(w, r, path)
+	}
+}
+
+func handleSearch(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		if !searchQueryRe.MatchString(q) {
+			httpErr(w, http.StatusBadRequest, "invalid query")
+			return
+		}
+		results, err := searchVideos(store, q)
+		if err != nil {
+			log.Printf("search %q: %v", q, err)
+			httpErr(w, http.StatusBadGateway, "search failed; try Retry")
+			return
+		}
+		if results == nil {
+			results = []searchEntry{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"results": results})
+	}
+}
+
+func handleRecent(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		videos := store.recentVideos(20)
+		if videos == nil {
+			videos = []searchEntry{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"videos": videos})
 	}
 }

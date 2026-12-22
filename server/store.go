@@ -30,6 +30,13 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS searches(
+		query TEXT PRIMARY KEY,
+		results TEXT NOT NULL,
+		fetched_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -55,4 +62,53 @@ func (s *Store) cachedVideo(id string) (ytInfo, string, bool) {
 		return ytInfo{}, "", false
 	}
 	return info, path, true
+}
+
+func (s *Store) recentVideos(limit int) []searchEntry {
+	rows, err := s.db.Query(`SELECT metadata FROM videos ORDER BY fetched_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []searchEntry
+	for rows.Next() {
+		var meta []byte
+		if rows.Scan(&meta) != nil {
+			continue
+		}
+		var info ytInfo
+		if json.Unmarshal(meta, &info) != nil || info.ID == "" {
+			continue
+		}
+		out = append(out, searchEntry{
+			ID: info.ID, Title: info.Title, Channel: info.Channel,
+			Duration: info.Duration, ViewCount: info.ViewCount, Thumbnail: info.Thumbnail,
+		})
+	}
+	return out
+}
+
+func (s *Store) putSearch(q string, results []searchEntry, fetchedAt time.Time) error {
+	b, err := json.Marshal(results)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO searches(query, results, fetched_at) VALUES(?,?,?)
+		ON CONFLICT(query) DO UPDATE SET results=excluded.results, fetched_at=excluded.fetched_at`,
+		q, b, fetchedAt.Unix())
+	return err
+}
+
+func (s *Store) cachedSearch(q string, ttl time.Duration) ([]searchEntry, bool) {
+	var results string
+	var fetchedAt int64
+	err := s.db.QueryRow(`SELECT results, fetched_at FROM searches WHERE query=?`, q).Scan(&results, &fetchedAt)
+	if err != nil || time.Now().Unix()-fetchedAt > int64(ttl.Seconds()) {
+		return nil, false
+	}
+	var out []searchEntry
+	if json.Unmarshal([]byte(results), &out) != nil {
+		return nil, false
+	}
+	return out, true
 }

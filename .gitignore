@@ -5,3 +5,5 @@ data/
 server/lantube-server
 .DS_Store
 server/lantube-dev
+web/node_modules/
+web/dist/

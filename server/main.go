@@ -1,31 +1,28 @@
 package main
 
 import (
-	"embed"
 	"encoding/json"
 	"flag"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 )
 
-//go:embed static
-var staticFS embed.FS
-
-var staticRoot, _ = fs.Sub(staticFS, "static")
-
 func main() {
 	addr := flag.String("addr", ":8060", "listen address")
 	dbPath := flag.String("db", "lantube.db", "SQLite database path")
 	cacheMB := flag.Int("cache-mb", 1500, "max disk cache for muxed videos, MB")
+	webDir := flag.String("web", "../web/dist", "frontend dist directory")
 	flag.Parse()
 
 	videosDir = filepath.Join(filepath.Dir(*dbPath), "videos")
 	cacheMaxBytes = int64(*cacheMB) << 20
 	if err := os.MkdirAll(videosDir, 0o755); err != nil {
 		log.Fatal(err)
+	}
+	if _, err := os.Stat(*webDir); err != nil {
+		log.Printf("warning: web dist not found at %s; run 'npm run build' in web/", *webDir)
 	}
 
 	store, err := openStore(*dbPath)
@@ -34,15 +31,19 @@ func main() {
 	}
 	defer store.Close()
 
-	log.Printf("LanTube listening on %s (videos: %s, cache: %d MB)", *addr, videosDir, *cacheMB)
-	log.Fatal(http.ListenAndServe(*addr, newMux(store)))
+	mux := newMux(store)
+	mux.Handle("GET /", http.FileServerFS(os.DirFS(*webDir)))
+
+	log.Printf("LanTube listening on %s (videos: %s, cache: %d MB, web: %s)", *addr, videosDir, *cacheMB, *webDir)
+	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
 func newMux(store *Store) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/videos/{id}", handleVideo(store))
 	mux.HandleFunc("GET /api/stream/{id}", handleStream(store))
-	mux.Handle("GET /", http.FileServerFS(staticRoot))
+	mux.HandleFunc("GET /api/search", handleSearch(store))
+	mux.HandleFunc("GET /api/recent", handleRecent(store))
 	return mux
 }
 
