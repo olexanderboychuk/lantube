@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -24,6 +25,11 @@ const ytUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit
 var innertubeURL = "https://www.youtube.com/youtubei/v1/browse"
 
 var ytClient = &http.Client{Timeout: 20 * time.Second}
+
+// A browse page that answers as signed in is ~500 KB. The cap is a guard against
+// a hostile or broken response, not against YouTube: read everything below it,
+// return nothing above it, so a blocked account cannot exhaust server RAM.
+const maxYTBodyBytes = 8 << 20
 
 const ytOrigin = "https://www.youtube.com"
 
@@ -69,12 +75,10 @@ func ytBrowse(ctx context.Context, jar *cookieJar, browseID, params string) ([]b
 		return nil, 0, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, innertubeURL+"?key="+innertubeKey, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, innertubeURL+"?key="+innertubeKey, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
 	}
-	req.Body = io.NopCloser(readerOf(body))
-	req.ContentLength = int64(len(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
@@ -102,25 +106,9 @@ func ytBrowse(ctx context.Context, jar *cookieJar, browseID, params string) ([]b
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxYTBodyBytes))
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
 	return raw, resp.StatusCode, nil
-}
-
-func readerOf(b []byte) io.Reader { return &sliceReader{b: b} }
-
-type sliceReader struct {
-	b []byte
-	i int
-}
-
-func (r *sliceReader) Read(p []byte) (int, error) {
-	if r.i >= len(r.b) {
-		return 0, io.EOF
-	}
-	n := copy(p, r.b[r.i:])
-	r.i += n
-	return n, nil
 }

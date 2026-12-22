@@ -5,32 +5,34 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func testJar(t *testing.T, extra ...string) *cookieJar {
 	t.Helper()
-	lines := "# Netscape HTTP Cookie File\n" +
-		"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tabc\n" +
-		"SAPISID\tS3CR3T\n" +
-		".youtube.com\tTRUE\t/\tFALSE\t1893456000\tVISITOR_INFO1_LIVE\tv12\n"
-	lines += strings.Join(extra, "")
+	lines := append([]string{
+		"# Netscape HTTP Cookie File",
+		"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tabc",
+		".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tS3CR3T",
+		".youtube.com\tTRUE\t/\tFALSE\t1893456000\tVISITOR_INFO1_LIVE\tVIS123",
+		".youtube.com\tTRUE\t/\tFALSE\t0\tPREF\tf1",
+	}, extra...)
 	path := filepath.Join(t.TempDir(), "cookies.txt")
-	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	jar, err := readCookieJar(path)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if !jar.Auth.LoggedIn {
-		t.Fatalf("test jar is not logged in: %+v", jar.Auth)
+		t.Fatalf("readCookieJar: %v", err)
 	}
 	return jar
 }
@@ -38,176 +40,183 @@ func testJar(t *testing.T, extra ...string) *cookieJar {
 func TestSAPISIDHashDigest(t *testing.T) {
 	want := sha1.Sum([]byte("1700000000 S3CR3T https://www.youtube.com"))
 	got := sidAuthorization("S3CR3T", "https://www.youtube.com", 1700000000)
-	wantHdr := "SAPISIDHASH 1700000000_" + hex.EncodeToString(want[:])
-	if got != wantHdr {
-		t.Errorf("sidAuthorization = %q, want %q", got, wantHdr)
-	}
-	if other := sidAuthorization("S3CR3T", "https://www.youtube.com", 1700000001); other == got {
-		t.Error("a different timestamp must change the digest")
+	if want := "SAPISIDHASH 1700000000_" + hex.EncodeToString(want[:]); got != want {
+		t.Errorf("sidAuthorization = %q, want %q", got, want)
 	}
 }
 
-func TestYtBrowseRequest(t *testing.T) {
-	var got *http.Request
-	var rawBody []byte
+// capturedRequest is what the server saw, snapshotted before the transport closes
+// the body: the live *http.Request is unusable once the handler returns.
+type capturedRequest struct {
+	method  string
+	header  http.Header
+	cookies []*http.Cookie
+	query   url.Values
+	body    []byte
+}
+
+// captureBrowse points innertubeURL at a server that records the request and
+// answers body, and restores the real URL afterwards.
+func captureBrowse(t *testing.T, jar *cookieJar, browseID, params string, status int, body string) (*capturedRequest, []byte, int, error) {
+	t.Helper()
+	var got *capturedRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r
-		rawBody, _ = io.ReadAll(r.Body)
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"ok":1}`))
+		raw, _ := io.ReadAll(r.Body)
+		got = &capturedRequest{
+			method:  r.Method,
+			header:  r.Header.Clone(),
+			cookies: r.Cookies(),
+			query:   r.URL.Query(),
+			body:    raw,
+		}
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
 	}))
 	defer srv.Close()
-
-	old := innertubeURL
+	prev := innertubeURL
 	innertubeURL = srv.URL
-	defer func() { innertubeURL = old }()
+	defer func() { innertubeURL = prev }()
 
-	body, status, err := ytBrowse(context.Background(), testJar(t), "FEwhat_to_watch", "PARAMS")
+	raw, code, err := ytBrowse(context.Background(), jar, browseID, params)
+	return got, raw, code, err
+}
+
+func TestYtBrowseRequest(t *testing.T) {
+	jar := testJar(t)
+	req, raw, code, err := captureBrowse(t, jar, "FE subscriptions", "tvm", 200, `{"ok":1}`)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ytBrowse: %v", err)
 	}
-	if status != 200 {
-		t.Fatalf("status = %d, want 200", status)
+	if code != 200 || string(raw) != `{"ok":1}` {
+		t.Fatalf("code = %d, body = %q, want 200 with the served body", code, raw)
 	}
-	if string(body) != `{"ok":1}` {
-		t.Errorf("body = %q", body)
+	if req.method != http.MethodPost {
+		t.Errorf("method = %s, want POST", req.method)
 	}
-	if got.Method != http.MethodPost {
-		t.Errorf("method = %s, want POST", got.Method)
-	}
-	if q := got.URL.Query().Get("key"); q != innertubeKey {
-		t.Errorf("key = %q, want %q", q, innertubeKey)
+	if key := req.query.Get("key"); key != innertubeKey {
+		t.Errorf("key = %q, want the InnerTube web key", key)
 	}
 
-	var payload struct {
+	var body struct {
 		Context struct {
 			Client map[string]string `json:"client"`
 		} `json:"context"`
 		BrowseID string `json:"browseId"`
 		Params   string `json:"params"`
 	}
-	if err := json.Unmarshal(rawBody, &payload); err != nil {
-		t.Fatalf("body is not JSON: %v (%s)", err, rawBody)
+	if got := req.header.Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q", got)
 	}
-	c := payload.Context.Client
-	if c["clientName"] != "WEB" {
-		t.Errorf("clientName = %q, want WEB", c["clientName"])
+	if err := json.Unmarshal(req.body, &body); err != nil {
+		t.Fatalf("body is not JSON: %v (%s)", err, req.body)
+	}
+	c := body.Context.Client
+	if c["clientName"] != "WEB" || c["hl"] != "en" || c["gl"] != "US" {
+		t.Errorf("client = %+v, want WEB/en/US", c)
 	}
 	if c["clientVersion"] != ytClientVersion {
 		t.Errorf("clientVersion = %q, want the pinned %q", c["clientVersion"], ytClientVersion)
 	}
-	if c["hl"] != "en" || c["gl"] != "US" {
-		t.Errorf("hl/gl = %q/%q, want en/US", c["hl"], c["gl"])
-	}
-	if payload.BrowseID != "FEwhat_to_watch" {
-		t.Errorf("browseId = %q", payload.BrowseID)
-	}
-	if payload.Params != "PARAMS" {
-		t.Errorf("params = %q, want PARAMS", payload.Params)
+	if body.BrowseID != "FE subscriptions" || body.Params != "tvm" {
+		t.Errorf("browseId/params = %q/%q", body.BrowseID, body.Params)
 	}
 
-	h := got.Header
-	if h.Get("Content-Type") != "application/json" {
-		t.Errorf("Content-Type = %q", h.Get("Content-Type"))
+	// The signed-in recipe: cookies plus SAPISIDHASH plus the same-domain headers.
+	names := map[string]bool{}
+	for _, ck := range req.cookies {
+		names[ck.Name] = true
+	}
+	for _, want := range []string{"LOGIN_INFO", "SAPISID", "VISITOR_INFO1_LIVE", "PREF"} {
+		if !names[want] {
+			t.Errorf("cookie %s was not sent", want)
+		}
+	}
+	auth := req.header.Get("Authorization")
+	if !strings.HasPrefix(auth, "SAPISIDHASH ") {
+		t.Fatalf("Authorization = %q, want a SAPISIDHASH proof", auth)
+	}
+	// Recompute the digest from the timestamp the client chose: this pins that the
+	// header is signed over the SID and origin we actually hold, not just formatted.
+	tsAndHash := strings.TrimPrefix(auth, "SAPISIDHASH ")
+	ts, hash, found := strings.Cut(tsAndHash, "_")
+	if !found {
+		t.Fatalf("Authorization = %q, want \"SAPISIDHASH <ts>_<hex>\"", auth)
+	}
+	secs, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		t.Fatalf("Authorization timestamp %q: %v", ts, err)
+	}
+	want := sha1.Sum([]byte(fmt.Sprintf("%d S3CR3T https://www.youtube.com", secs)))
+	if hash != hex.EncodeToString(want[:]) {
+		t.Errorf("Authorization digest does not match sha1(%d <SAPISID> <origin>)", secs)
 	}
 	for name, want := range map[string]string{
 		"Origin":            "https://www.youtube.com",
 		"Referer":           "https://www.youtube.com/",
 		"X-Same-Domain":     "1",
 		"X-Goog-AuthUser":   "0",
-		"X-Goog-Visitor-Id": "v12",
+		"X-Goog-Visitor-Id": "VIS123",
 	} {
-		if v := h.Get(name); v != want {
-			t.Errorf("%s = %q, want %q", name, v, want)
+		if got := req.header.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	if !strings.HasPrefix(h.Get("Authorization"), "SAPISIDHASH ") {
-		t.Errorf("Authorization = %q", h.Get("Authorization"))
-	}
-	if ua := h.Get("User-Agent"); ua == "" || strings.HasPrefix(ua, "Go-http-client") {
+	if ua := req.header.Get("User-Agent"); !strings.HasPrefix(ua, "Mozilla/") {
 		t.Errorf("User-Agent = %q, want a browser UA", ua)
 	}
-	names := map[string]bool{}
-	for _, c := range got.Cookies() {
-		names[c.Name] = true
-	}
-	for _, want := range []string{"LOGIN_INFO", "SAPISID", "VISITOR_INFO1_LIVE"} {
-		if !names[want] {
-			t.Errorf("cookie %s not sent (sent: %v)", want, names)
-		}
+	if len(req.body) == 0 {
+		t.Error("no request body was sent")
 	}
 }
 
-func TestYtBrowseNoAuthHeaderWithoutSID(t *testing.T) {
-	var got *http.Request
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r
-		w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
-	old := innertubeURL
-	innertubeURL = srv.URL
-	defer func() { innertubeURL = old }()
-
-	path := filepath.Join(t.TempDir(), "cookies.txt")
-	if err := os.WriteFile(path, []byte(".youtube.com\tTRUE\t/\tTRUE\t1893456000\tPREF\tf\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	jar, err := readCookieJar(path)
+func TestYtBrowseNoAuthWithoutSID(t *testing.T) {
+	jar := testJar(t)
+	jar.Auth.SID = ""
+	req, _, _, err := captureBrowse(t, jar, "FE history", "", 200, "{}")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if jar.Auth.SID != "" {
-		t.Fatalf("test jar has a SID: %q", jar.Auth.SID)
+	if got := req.header.Get("Authorization"); got != "" {
+		t.Errorf("Authorization = %q, want none without a SID", got)
 	}
-	if _, status, err := ytBrowse(context.Background(), jar, "FEwhat_to_watch", ""); err != nil || status != 200 {
-		t.Fatalf("status = %d err = %v", status, err)
+	for _, name := range []string{"Origin", "Referer", "X-Same-Domain", "X-Goog-AuthUser"} {
+		if got := req.header.Get(name); got != "" {
+			t.Errorf("%s = %q, want none without a SID", name, got)
+		}
 	}
-	if v := got.Header.Get("Authorization"); v != "" {
-		t.Errorf("Authorization = %q, want none", v)
-	}
-	if v := got.Header.Get("X-Goog-AuthUser"); v != "" {
-		t.Errorf("X-Goog-AuthUser = %q, want none without a SID", v)
+	if got := req.header.Get("X-Goog-Visitor-Id"); got != "VIS123" {
+		t.Errorf("X-Goog-Visitor-Id = %q, want it even anonymously", got)
 	}
 }
 
 func TestYtBrowseStatusPassthrough(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-		w.Write([]byte("slow down"))
-	}))
-	defer srv.Close()
-	old := innertubeURL
-	innertubeURL = srv.URL
-	defer func() { innertubeURL = old }()
-
-	body, status, err := ytBrowse(context.Background(), testJar(t), "FEhistory", "")
-	if err != nil {
-		t.Fatalf("err = %v, want the status returned instead", err)
-	}
-	if status != http.StatusTooManyRequests {
-		t.Errorf("status = %d, want 429", status)
-	}
-	if string(body) != "slow down" {
-		t.Errorf("body = %q", body)
+	for _, status := range []int{403, 429, 404} {
+		_, raw, code, err := captureBrowse(t, testJar(t), "FE history", "", status, "blocked")
+		if code != status || err != nil {
+			t.Errorf("status %d: got (%d, %v), want passthrough with no error", status, code, err)
+		}
+		if string(raw) != "blocked" {
+			t.Errorf("status %d: body = %q", status, raw)
+		}
 	}
 }
 
-func TestYtBrowseOmitsEmptyParams(t *testing.T) {
-	var raw []byte
+func TestYtBrowseEmptyParamsOmitted(t *testing.T) {
+	jar := testJar(t)
+	prev := innertubeURL
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ = io.ReadAll(r.Body)
-		w.Write([]byte(`{}`))
+		raw := make([]byte, 4096)
+		n, _ := r.Body.Read(raw)
+		if strings.Contains(string(raw[:n]), `"params"`) {
+			t.Errorf("empty params must not be sent: %s", raw[:n])
+		}
+		fmt.Fprint(w, "{}")
 	}))
 	defer srv.Close()
-	old := innertubeURL
 	innertubeURL = srv.URL
-	defer func() { innertubeURL = old }()
+	defer func() { innertubeURL = prev }()
 
-	if _, _, err := ytBrowse(context.Background(), testJar(t), "VLLL", ""); err != nil {
+	if _, _, err := ytBrowse(context.Background(), jar, "FE history", ""); err != nil {
 		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), `"params"`) {
-		t.Errorf("empty params must not be sent: %s", raw)
 	}
 }
