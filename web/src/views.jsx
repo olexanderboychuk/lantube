@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import Hls from 'hls.js'
 import {
-  getJSON, sendJSON, fmtDur, fmtViews, fmtAgo, saveProgress,
+  getJSON, sendJSON, fmtDur, fmtViews, fmtAgo, saveProgress, savedTheme, setSavedTheme,
   SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
   QUALITIES, savedQuality, setSavedQuality,
 } from './api.js'
@@ -584,6 +584,7 @@ export function Watch({ id }) {
 
 export function SettingsDialog({ dialogRef }) {
   const [s, setS] = useState(sbSettings())
+  const [theme, setT] = useState(savedTheme())
   useEffect(() => {
     const sync = () => setS(sbSettings())
     document.addEventListener('sb-changed', sync)
@@ -608,6 +609,15 @@ export function SettingsDialog({ dialogRef }) {
           </select>
         </label>
       ))}
+      <h3>Appearance</h3>
+      <label class="setrow">
+        <span>Theme</span>
+        <select value={theme} onChange={e => { setT(e.target.value); setSavedTheme(e.target.value) }}>
+          <option value="system">System</option>
+          <option value="dark">Dark</option>
+          <option value="light">Light</option>
+        </select>
+      </label>
       <button onClick={() => dialogRef.current?.close()}>Close</button>
     </dialog>
   )

@@ -72,6 +72,9 @@ func staticHandler(dirFS fs.FS) http.Handler {
 		} else {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
+		if strings.HasSuffix(r.URL.Path, ".webmanifest") {
+			w.Header().Set("Content-Type", "application/manifest+json")
+		}
 		fs.ServeHTTP(w, r)
 	})
 }

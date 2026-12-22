@@ -1,8 +1,8 @@
 # LanTube
 
-Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + ffmpeg + SQLite + Preact frontend (PWA install comes with the last step).
+Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + ffmpeg + SQLite + Preact PWA, fronted by Caddy HTTPS on the LAN.
 
-Status: **step 5** — subscriptions feed, channel pages and Watch later (new Library tab; Subscribe/Save buttons on the watch page), on top of step 4's HLS streaming (playback starts after a ~1-2 MB init+first-segment fetch, no full download) and step 3's SponsorBlock + history/resume. 360p keeps the old whole-file mode; HD tiers stream as HLS via the `/api/gp/` proxy.
+Status: **complete** — the doc's whole build order has landed: search + watch + SponsorBlock + history/resume + HLS streaming + subscriptions/feed/Watch later + PWA install over LAN HTTPS (Caddy). One deliberate deferral: custom named playlists (server API supports them; UI shows Watch later only).
 
 ## Requirements
 
@@ -24,12 +24,23 @@ Frontend dev loop (no rebuild per change): `cd web && npm run dev` → phone ope
 Open `http://<your-LAN-ip>:8060` (this machine: `http://192.0.2.10:8060`) on any phone on the same Wi-Fi.
 (:8080 and :8090 are already taken on this box by other processes.)
 
-If Fedora's firewall blocks the phone:
+This box's firewall already allows 1025-65535 tcp/udp, so no firewall work is needed here.
+
+## HTTPS + PWA install (phones)
 
 ```sh
-sudo firewall-cmd --add-port=8060/tcp            # session-only
-sudo firewall-cmd --remove-port=8060/tcp         # when done
+./tools/caddy run --config deploy/Caddyfile      # https://<LAN-ip>:8443  ->  127.0.0.1:8060
 ```
+
+Caddy uses its own CA (`tls internal`). Phones must trust its root cert first: open
+`http://<LAN-ip>:8060/caddy-root.crt`, download it, install it as a CA certificate, then
+enable full trust (iOS: Settings → General → About → Certificate Trust Settings;
+Android: Security → More security settings → Trust installed credentials).
+
+Then open `https://<LAN-ip>:8443` and install the app: Android Chrome → menu → "Install app";
+iPhone Safari → Share → "Add to Home Screen". iOS needs the HTTPS origin for the install to work.
+Offline after install: the app shell opens from the service worker cache; API screens show an
+error with Retry (playback is network work by definition).
 
 First play of a video takes a few seconds (download + merge); every later play is instant from disk.
 
@@ -73,4 +84,4 @@ Search: `curl -s 'http://localhost:8060/api/search?q=despacito' | jq '.results |
 cd server && GOOS=darwin GOARCH=amd64 go build -o lantube-server
 ```
 
-On the Mac: `yt-dlp_macos` standalone binary (macOS ≥ 10.15), Node 22 LTS pkg installer, and a static ffmpeg binary for Intel macOS (evermeet.cx is the usual source — third-party build, flagged in NOTES.md). See NOTES.md.
+On the Mac: `yt-dlp_macos` standalone binary (macOS ≥ 10.15), Node 22 LTS pkg installer, a static ffmpeg binary for Intel macOS (evermeet.cx is the usual source — third-party build, flagged in NOTES.md), and the Caddy macOS binary with the same `deploy/Caddyfile` (swap in the Mac's LAN IP). See NOTES.md.

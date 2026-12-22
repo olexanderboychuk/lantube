@@ -16,6 +16,17 @@ export async function sendJSON(url, method, body) {
   return j
 }
 
+export function savedTheme() {
+  return localStorage.getItem('theme') || 'system'
+}
+export function setSavedTheme(v) {
+  localStorage.setItem('theme', v)
+  applyTheme(v)
+}
+export function applyTheme(v) {
+  if (v === 'system') delete document.documentElement.dataset.theme
+  else document.documentElement.dataset.theme = v
+}
 export function fmtDur(s) {
   s = Math.max(0, Math.round(s || 0))
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60

@@ -137,3 +137,21 @@
   Re-saving while the first POST is in flight is fine: pid 0 holder just deletes 0 rows.
 - Known: `DELETE /api/playlists/{id}/{vid}` returns ok even when nothing was removed; harmless.
 - Known: feed videos aren't deduped against search results by design (they are separate lists).
+
+## Step 6 — PWA + Caddy HTTPS
+- Service worker (`web/public/sw.js`): network-first with cache fallback for navigations and
+  hashed `/assets/` only; `/api/*` is never intercepted, so Range streaming and HLS segments
+  are untouched. Installed app opens offline to the shell; API screens show "Failed to fetch · Retry".
+- Icons: generated once with a pure-Python PNG writer (no image dependency added); apple-touch
+  variant is corner-less/opaque because iOS composites transparent apple-touch icons on black.
+- Caddy 2.11.9 official binary in `tools/` (gitignored), config in `deploy/Caddyfile`:
+  `tls internal`, explicit `https://localhost|127.0.0.1|192.0.2.10:8443`.
+  Gotcha: `auto_https off` also disables certificate management (handshake "internal error");
+  the correct setting is `auto_https disable_redirects` — no :80 bind (unprivileged), certs
+  managed for the named hosts. Caddy's local CA issues IP-SAN certs (verified: curl
+  --cacert root.crt → HTTP/2 200 on 192.0.2.10). Range/206 and HLS master pass through unchanged.
+- Caddy's automatic system-trust install needs sudo and is left failing harmlessly; phones get
+  the root cert by downloading `/caddy-root.crt` from the plain-HTTP origin (README has steps).
+  iPhone A2HS install requires the HTTPS origin; Android works on http too but use https for consistency.
+- On the Mac later: caddy mac binary + the same Caddyfile (change the IP), or `caddy run` with
+  `tls internal`; the per-machine CA means each phone trusts one root per server.

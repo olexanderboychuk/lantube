@@ -1,7 +1,13 @@
 import { render } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { Home, Search, Watch, Library, ChannelPage, SettingsDialog } from './views.jsx'
+import { savedTheme, applyTheme } from './api.js'
 import './styles.css'
+
+applyTheme(savedTheme())
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
+}
 
 function parseRoute() {
   const h = location.hash

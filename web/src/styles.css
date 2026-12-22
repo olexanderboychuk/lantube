@@ -8,6 +8,14 @@
    --acc:#a48bff;--on:#15111f;--err:#ff9e9d;--skip:#35d693;--ask:#f0b35c;color-scheme:dark
 }
 }
+:root[data-theme=dark]{
+  --bg:#15111f;--card:#221c31;--ink:#f1eefa;--mut:#a39cb8;--line:#332b47;
+  --acc:#a48bff;--on:#15111f;--err:#ff9e9d;--skip:#35d693;--ask:#f0b35c;color-scheme:dark
+}
+:root[data-theme=light]{
+  --bg:#f6f5fa;--card:#fff;--ink:#1b1729;--mut:#6b657d;--line:#e3e0ec;
+  --acc:#6a45e8;--on:#fff;--err:#b3261e;--skip:#14a66a;--ask:#c47f17;color-scheme:light
+}
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
 main{max-width:430px;margin:auto;padding:0 0 96px}
