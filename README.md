@@ -1,21 +1,21 @@
 # LanTube
 
-Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + SQLite; Preact PWA comes in later steps.
+Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + ffmpeg + SQLite; Preact PWA comes in later steps.
 
-Status: **step 1** — video extraction + combined 360p proxy + debug watch page.
+Status: **step 1** — first play downloads the best H.264 ≤360p + AAC pair, yt-dlp merges them losslessly (`-c copy`, never transcoding) into `data/videos/{id}.mp4`, cached on disk (LRU-capped). Playback is that file served with native Range support — iPhone and Android both play it without any player library.
 
 ## Requirements
 
 - Go ≥ 1.22 (dev machine has 1.27)
-- `yt-dlp` on PATH (≥ 2025.x)
-- Node ≥ 22 **or** Deno ≥ 2.3 on PATH — yt-dlp's YouTube JS challenge solver (`yt-dlp-ejs`) needs a JS runtime
-- No ffmpeg, no cgo
+- `yt-dlp` on PATH (≥ 2025.x) and `ffmpeg` on PATH (yt-dlp uses it for the lossless merge)
+- Node ≥ 22 or Deno ≥ 2.3 on PATH — yt-dlp's YouTube JS challenge solver (`yt-dlp-ejs`) needs a JS runtime
+- No cgo
 
 ## Run (dev)
 
 ```sh
 cd server
-go run . -addr :8060 -db ../data/lantube.db
+go run . -addr :8060 -db ../data/lantube.db -cache-mb 1500
 ```
 
 Open `http://<your-LAN-ip>:8060` (this machine: `http://192.0.2.10:8060`) on any phone on the same Wi-Fi.
@@ -28,6 +28,8 @@ sudo firewall-cmd --add-port=8060/tcp            # session-only
 sudo firewall-cmd --remove-port=8060/tcp         # when done
 ```
 
+First play of a video takes a few seconds (download + merge); every later play is instant from disk.
+
 ## Test
 
 ```sh
@@ -35,18 +37,18 @@ cd server
 go test ./...
 ```
 
-Manual proxy check (expect `206`):
+Manual Range check against a cached video (expect `206`):
 
 ```sh
-curl -s -o /dev/null -D - -H 'Range: bytes=0-1023' http://localhost:8060/api/stream/dQw4w9WgXcQ/18 | head -5
+curl -s -o /dev/null -D - -H 'Range: bytes=0-1023' http://localhost:8060/api/stream/dQw4w9WgXcQ | head -5
 ```
 
 ## API (so far)
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/videos/{id}` | sanitized metadata + playable combined formats (no stream URLs exposed) |
-| `GET /api/stream/{id}/{formatId}` | media proxy, Range passthrough, 64 KiB buffers, never buffers whole files |
+| `GET /api/videos/{id}` | sanitized metadata + the muxed stream summary (no YouTube URLs exposed) |
+| `GET /api/stream/{id}` | the cached `{id}.mp4` via `http.ServeFile` — Range/206/416 built in, 64 KiB transfers |
 | `GET /` | debug watch page (throwaway until step 2's Preact UI) |
 
 ## Deploy target later (MacBook Pro 2017, Ventura Intel)
@@ -55,4 +57,4 @@ curl -s -o /dev/null -D - -H 'Range: bytes=0-1023' http://localhost:8060/api/str
 cd server && GOOS=darwin GOARCH=amd64 go build -o lantube-server
 ```
 
-On the Mac: `yt-dlp_macos` standalone binary (needs macOS ≥ 10.15) + Node 22 LTS pkg installer. See NOTES.md.
+On the Mac: `yt-dlp_macos` standalone binary (macOS ≥ 10.15), Node 22 LTS pkg installer, and a static ffmpeg binary for Intel macOS (evermeet.cx is the usual source — third-party build, flagged in NOTES.md). See NOTES.md.

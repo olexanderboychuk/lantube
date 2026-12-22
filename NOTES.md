@@ -6,32 +6,43 @@
   yt-dlp-ejs accepts deno ≥ 2.3 or node ≥ 22; Node 22 is already on the dev box, has darwin-x64
   installers for Intel Macs through LTS (Apr 2027), while Deno's Intel-Mac support is wobbling
   (denoland/deno#31556, #35491). Approved by Oleksandr 2026-12-22.
-- **`player_client=android` for extraction** (deviation from doc). Verified 2026-12-22: the web
-  client no longer serves any combined audio+video formats (`b[ext=mp4]/b` → "Requested format
-  is not available"), but the android client still returns itag 18 = 360p avc1+mp4a, which
-  iPhone Safari plays natively. Android client caps at 360p — fine for MVP; revisit client
-  choice in step 4 (HD via DASH/Shaka).
-- Cache: store yt-dlp JSON in SQLite `videos`; expire at the earliest positive per-format
-  `expire` minus 60s, else `expires`, else 4 h fallback. Android-client URLs report no `expire`.
-- One extraction at a time: package-level mutex, double-checked against cache after acquiring.
-- Stream proxy: forward the client `Range` verbatim, pass through 200/206/416 +
-  Content-Type/Length/Range, 64 KiB copy buffers, request tied to `r.Context()` so a
-  disconnecting phone aborts the upstream fetch. No ffmpeg, no transcode, ever.
-- googlevideo answers suffix ranges (`bytes=-N`) with 416 and no total size, so the proxy
-  converts pure suffix ranges to `bytes=(total-N)-` via one HEAD to the upstream URL.
-  Verified live on dQw4w9WgXcQ: `bytes=-1000` now returns 206 + 1000 bytes.
+- **Playback = fetch, lossless mux to disk, serve the file** (approved 2026-12-22, replaces the
+  doc's "combined 360p stream proxy"). Verified by probing: the web client serves **no** combined
+  audio+video formats for any probed video; the android client has itag 18 only sporadically
+  (present for dQw4w9WgXcQ, absent for S73Nzksy6rU, JUyc4iy3mWw, kJQP7kiw5Fk, 9bZkp7q19f0,
+  fJ9rUzIMcZQ, jNQXAC9IVRw). Flow: yt-dlp `-f "bv*[ext=mp4][vcodec^=avc1][height<=360]+ba[ext=m4a]/b[ext=mp4]/b"
+  --merge-output-format mp4` (ffmpeg `-c copy`, never transcoding) → `data/videos/{id}.mp4` →
+  `http.ServeFile` with native Range. First play waits for the download (~2–10 s at LAN speeds);
+  later plays are instant. Media on disk is independent of YouTube URL expiry, so the
+  metadata-expiry cache logic was dropped: cache validity = file exists.
+- **avc1 forced in the format selector**: the plain merge picked AV1 (itag 396) by default, which
+  older iPhones can't decode. Verified forced-avc1 merge gives h264+aac.
+- **iOS constraint for step 4**: iOS Safari has no MediaSource API, so "DASH manifest + Shaka"
+  from the design doc can never play on iPhone. iPhone HD will need ffmpeg-generated HLS or
+  muxed HD files; Shaka remains an option for Android. Revisit when step 4 is planned.
+- **ffmpeg dependency**: needed for the lossless merge. Fedora: system ffmpeg. Mac later: static
+  Intel binary from evermeet.cx — third-party build, not an official installer; revisit when
+  deploying (build with Xcode CLT or accept evermeet).
+- One yt-dlp job at a time: package-level mutex, double-checked against cache after acquiring.
+  Download timeout 120 s; failed runs clean up partial `.fNNN` fragments.
+- Disk cache LRU: evict oldest files past `-cache-mb` (default 1500). Evicted videos refetch on
+  demand (DB keeps metadata only).
 - yt-dlp on the Mac later: standalone `yt-dlp_macos` binary (macOS ≥ 10.15); pip install is out —
   yt-dlp ≥ 2026.10.26 requires Python ≥ 3.11 and Ventura ships 3.9.
 - Go deps: stdlib net/http mux + modernc.org/sqlite only.
+- Cache expiry semantics from the doc ("cache until URLs expire") no longer apply post-mux and
+  were removed; IDs validated with `^[A-Za-z0-9_-]{11}$` before any exec.
 
 ## Known problems / risks
 
-- **YouTube bot-check**: cookieless extraction can start returning "Sign in to confirm you're
-  not a bot". Not seen yet on this residential IP. Fixes if it appears: different
-  `player_client`s, or import cookies from a logged-in browser (out of design scope — decide
-  then).
-- A few videos have no combined stream at all → API returns 422 "no combined audio+video
-  stream available". Real HD requires step 4 (DASH + Shaka).
+- **YouTube bot-check**: cookieless yt-dlp can start returning "Sign in to confirm you're not a
+  bot". Not seen yet on this residential IP. Fixes if it appears: different `player_client`s, or
+  import cookies from a logged-in browser (out of design scope — decide then).
+- A few videos have no H.264 ≤360p + m4a pair at all → 502 with Retry. Fallback chain ends at
+  `b` (any combined), which may be webm (Android OK, iPhone not). Step 4's HD path improves this.
+- First-play latency (download+merge) vs the doc's instant streaming: accepted trade-off for
+  iPhone compatibility; a progress UI is step 2's job.
 - yt-dlp breaks whenever YouTube changes → update yt-dlp weekly (`yt-dlp -U`).
-- Design-doc correction needed: "combined audio and video stream (usually 360p)" is no longer
-  true for the default web client; LanTube gets it from the android client instead.
+- Design-doc corrections needed: (1) combined a+v streams no longer exist broadly — see
+  playback decision; (2) "combined stream usually 360p" obsolete; (3) Shaka/DASH unusable on
+  iPhone Safari.
