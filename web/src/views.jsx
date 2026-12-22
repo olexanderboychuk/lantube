@@ -127,11 +127,12 @@ export function Watch({ id }) {
   const [err, setErr] = useState('')
   const [ask, setAsk] = useState(null)
   const [toast, setToast] = useState(null)
+  const [sb, setSb] = useState(sbSettings())
+  const [prog, setProg] = useState(0)
   const videoRef = useRef(null)
   const lastSaved = useRef(0)
   const resumed = useRef(false)
   const handled = useRef(new Set()) // segments already acted on in this mount
-  const sb = useRef(sbSettings())
 
   const load = async () => {
     setErr('')
@@ -140,7 +141,7 @@ export function Watch({ id }) {
     setAsk(null)
     resumed.current = false
     handled.current = new Set()
-    sb.current = sbSettings()
+    setSb(sbSettings())
     try {
       const [v, s] = await Promise.all([
         getJSON('/api/videos/' + id),
@@ -152,6 +153,12 @@ export function Watch({ id }) {
     } catch (e) { setErr(e.message) }
   }
   useEffect(load, [id])
+
+  useEffect(() => {
+    const sync = () => setSb(sbSettings())
+    document.addEventListener('sb-changed', sync)
+    return () => document.removeEventListener('sb-changed', sync)
+  }, [])
 
   useEffect(() => {
     const onHide = () => { if (document.visibilityState === 'hidden') save(true) }
@@ -199,10 +206,13 @@ export function Watch({ id }) {
       return
     }
 
+    const p = d > 0 ? t / d : 0
+    if (Math.abs(p - prog) > 0.003) setProg(p)
+
     for (let i = 0; i < segs.length; i++) {
       if (handled.current.has(i)) continue
       const s = segs[i]
-      const mode = sb.current[s.category] || 'off'
+      const mode = sb[s.category] || 'off'
       if (mode === 'off') continue
       if (t >= s.start && t < Math.min(s.end, d || s.end) - 0.3) {
         if (mode === 'skip') {
@@ -258,10 +268,11 @@ export function Watch({ id }) {
           poster={video.thumbnail} src={`/api/stream/${video.id}`}
           onTimeUpdate={tick} onLoadedMetadata={tick} onPause={() => save(true)}
           onEnded={() => save(true)} />
-        <div class="segs" aria-hidden="true">
+        <div class="cbar" aria-hidden="true">
+          <span class="fill" style={{ width: `${(prog * 100).toFixed(2)}%` }} />
           {segs.map((s, i) => {
-            const mode = sb.current[s.category] || 'off'
-            return <span key={i} class={`seg ${mode}`}
+            const mode = sb[s.category] || 'off'
+            return <span key={i} class={`tick ${mode}`}
               style={{ left: `${(s.start / dur) * 100}%`, width: `${Math.max(0.4, ((s.end - s.start) / dur) * 100)}%` }} />
           })}
         </div>
@@ -276,6 +287,13 @@ export function Watch({ id }) {
         {video.channel} · {fmtDur(video.duration)} · {fmtViews(video.viewCount)} views ·{' '}
         {video.stream.height}p {video.stream.ext} · {(video.stream.size / 1048576).toFixed(1)} MB
       </small></p>
+      {segs.length > 0 && (
+        <p class="meta-line">
+          <button class="sb-chip" onClick={() => document.dispatchEvent(new Event('open-settings'))}>
+            SponsorBlock: {segs.length} segment{segs.length === 1 ? '' : 's'} · settings
+          </button>
+        </p>
+      )}
       <Toast toast={toast} onAction={onToastAction} />
     </>
   )
@@ -283,9 +301,15 @@ export function Watch({ id }) {
 
 export function SettingsDialog({ dialogRef }) {
   const [s, setS] = useState(sbSettings())
+  useEffect(() => {
+    const sync = () => setS(sbSettings())
+    document.addEventListener('sb-changed', sync)
+    return () => document.removeEventListener('sb-changed', sync)
+  }, [])
   const change = (c, val) => {
     setSBSetting(c, val)
     setS(sbSettings())
+    document.dispatchEvent(new Event('sb-changed'))
   }
   return (
     <dialog ref={dialogRef}>

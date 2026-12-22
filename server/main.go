@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"flag"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func main() {
@@ -32,7 +34,7 @@ func main() {
 	defer store.Close()
 
 	mux := newMux(store)
-	mux.Handle("GET /", http.FileServerFS(os.DirFS(*webDir)))
+	mux.Handle("GET /", staticHandler(os.DirFS(*webDir)))
 
 	log.Printf("LanTube listening on %s (videos: %s, cache: %d MB, web: %s)", *addr, videosDir, *cacheMB, *webDir)
 	log.Fatal(http.ListenAndServe(*addr, mux))
@@ -48,6 +50,20 @@ func newMux(store *Store) *http.ServeMux {
 	mux.HandleFunc("GET /api/history", handleHistoryGet(store))
 	mux.HandleFunc("PUT /api/history", handleHistoryPut(store))
 	return mux
+}
+
+// staticHandler: hashed assets are immutable; index.html must always be revalidated
+// so phones never run a stale bundle.
+func staticHandler(dirFS fs.FS) http.Handler {
+	fs := http.FileServerFS(dirFS)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		fs.ServeHTTP(w, r)
+	})
 }
 
 func httpErr(w http.ResponseWriter, code int, msg string) {

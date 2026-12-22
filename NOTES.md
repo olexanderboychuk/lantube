@@ -76,3 +76,13 @@
   re-skip the same segment in the same playback.
 - Progress saves are suppressed until the resume check has run for the mount — otherwise a
   tab-switch during load would store position 0 and destroy the real saved position.
+- Player UX v2 (phone feedback: marks were 4 px, hidden when native controls auto-hide, easy
+  to miss): custom progress bar drawn by the app at the player's bottom edge — always visible,
+  shows white fill + colored segment ticks; "SponsorBlock: N segments · settings" chip under
+  the meta line confirms segments were found and opens the same dialog; settings changes apply
+  live (sb-changed event) without remounting.
+- Static file caching fixed: hashed assets `immutable, max-age=1y`, everything else
+  `no-cache` — phones cannot keep serving a stale app after an update.
+- Auto-skip only triggers while time actually passes through a segment (playing or landing
+  inside it); scrubbing in one drag straight past a segment will not skip — by design, same
+  as YouTube.

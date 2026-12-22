@@ -19,6 +19,11 @@ function App() {
     addEventListener('hashchange', on)
     return () => removeEventListener('hashchange', on)
   }, [])
+  useEffect(() => {
+    const open = () => dlgRef.current?.showModal()
+    document.addEventListener('open-settings', open)
+    return () => document.removeEventListener('open-settings', open)
+  }, [])
   return (
     <>
       <header>
