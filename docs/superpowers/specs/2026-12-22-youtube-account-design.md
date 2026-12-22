@@ -54,10 +54,38 @@ Who it's for: him, on his own Wi-Fi, phone-first.
   Logged-in is defined there as `LOGIN_INFO` present **and** at least one of those APISID cookies
   present. LanTube does both: sends the signed header, and uses that rule as its "your export missed
   the sign-in cookies" check before it sends anything.
-- **Not yet measured with real cookies**: every logged-in shape in this document (personalized
-  items, channel names on home cards, `FEhistory` date groups, the subscriptions page shape) comes
-  from yt-dlp's source and from anonymous responses, not from a live authenticated call. Step 0 is
-  the spike that measures them before product code exists.
+- **Measured with the exported cookies** (captures in `server/testdata/live/`, WEB 2.20251201.01.00):
+  cookies alone are not enough. Only `Authorization: SAPISIDHASH ts_sha1hex(SAPISID)` **plus**
+  `X-Goog-AuthUser: 0`, `Origin: https://www.youtube.com`, `Referer: https://www.youtube.com/`,
+  `X-Same-Domain: 1` returns the signed-in feed; every variant without those headers got back the
+  37 761-byte anonymous shell with `signInEndpoint` (byte-identical with and without cookies), and
+  `clientName: ANDROID` + cookies returned **401** for `FEhistory`.
+- Page sizes and item counts: `FEwhat_to_watch` 2.99 MB / 43 rich items (23 video lockups, 20
+  `shortsLockupViewModel`, 4 `adSlotRenderer`), 21 distinct `UC…` channels; `FEhistory` 11.95 MB /
+  162 lockups / 37 `itemSectionRenderer` date groups; `FEsubscriptions` 8.64 MB / 125 rich items /
+  113 lockups / 65 channels; `VLLL` (Liked) 5.74 MB / 101 lockups / 83 channels. Home page 1 gives
+  40+ usable cards, so continuation plumbing stays optional.
+- Card field paths, as they really are: id `lockup.contentId` (string; 11 chars for videos, 13 for
+  Home auto-mix shelves — filter to 11); title
+  `lockup.metadata.lockupMetadataViewModel.title.content`; channel name
+  `.metadata.contentMetadataViewModel.metadataRows[0].metadataParts[0].text.content` (plain text, no
+  `navigateEndpoint`; a `UC…` id is reachable from the card's `browseEndpoint.browseId`); published
+  age text (`"1 day ago"`, `"15 years ago"`) in `metadataParts[1]` on Home and Liked, absent in
+  History, where `metadataParts[1]` is the view count (`"1.2M views"`); duration badge
+  `lockup.contentImage.thumbnailViewModel.overlays[].thumbnailBottomOverlayViewModel.badges[]
+  .thumbnailBadgeViewModel.text`; watched progress
+  `.thumbnailBottomOverlayViewModel.progressBar.thumbnailOverlayProgressBarViewModel.startPercent`;
+  thumbnails at 168/196/246/336 px under `…thumbnailViewModel.image.sources[].url`. Some
+  `metadataRows` entries are `null`, so the walker must not index blindly.
+- `FEhistory` has **no per-item watch timestamp** — only group headers
+  `itemSectionRenderer` → `itemSectionHeaderRenderer.title.simpleText` (`"Aug 31"`). LanTube's own
+  `watch_events` give precise times; YouTube supplies order and the day label.
+- Home really contains ads (`adSlotRenderer`, `adBadgeViewModel`, `inFeedAdLayoutRenderer`): the
+  walker drops them. Shorts arrive as `shortsLockupViewModel` (own `overlayMetadata.primaryText`).
+  Continuation token, if paging is wanted: `continuationItemRenderer.continuationEndpoint
+  .continuationCommand.token`.
+- Same cookie file through yt-dlp: `--flat-playlist` on `https://www.youtube.com/feed/history`
+  returned real video ids, so the export is valid and yt-dlp stays a workable fallback engine.
 - Cookie export, per the yt-dlp wiki: private/incognito window → log into YouTube → visit
   `https://www.youtube.com/robots.txt` → export **youtube.com** cookies with a browser extension →
   close that window so the session is never reused. **Do not** use `--cookies-from-browser` to build
