@@ -500,6 +500,7 @@ func (s *Store) listPlaylists() []playlistEntry {
 		out = append(out, p)
 	}
 	for i := range out {
+		out[i].Items = []playlistItem{} // never null: the client reads items.length
 		irows, err := s.db.Query(`SELECT video_id, title, thumbnail, channel, duration, position FROM playlist_items
 			WHERE playlist_id=? ORDER BY position`, out[i].ID)
 		if err != nil {

@@ -1,6 +1,6 @@
 import { render } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { Home, Search, Watch, Library, ChannelPage, SettingsDialog } from './views.jsx'
+import { Home, Search, Watch, Library, ChannelPage, SettingsDialog, Icon } from './views.jsx'
 import { savedTheme, applyTheme } from './api.js'
 import './styles.css'
 
@@ -36,11 +36,13 @@ function App() {
   return (
     <>
       <header>
-        <a href="#/"><h1>LanTube</h1></a>
+        <a class="brand" href="#/"><Icon name="play" filled /><h1>LanTube</h1></a>
         <div class="hgroup">
-          {route.name === 'watch' && <a class="chip" href="#/">Home</a>}
+          {route.name === 'watch' && (
+            <a class="iconbtn" href="#/" aria-label="Back to Home"><Icon name="back" /></a>
+          )}
           <button class="iconbtn" aria-label="SponsorBlock settings"
-            onClick={() => dlgRef.current?.showModal()}>⚙</button>
+            onClick={() => dlgRef.current?.showModal()}><Icon name="settings" /></button>
         </div>
       </header>
       <main>
@@ -52,9 +54,15 @@ function App() {
       </main>
       <SettingsDialog dialogRef={dlgRef} />
       <nav aria-label="Main">
-        <a href="#/" aria-current={route.name === 'home' ? 'page' : undefined}>Home</a>
-        <a href="#/search" aria-current={route.name === 'search' ? 'page' : undefined}>Search</a>
-        <a href="#/library" aria-current={route.name === 'library' ? 'page' : undefined}>Library</a>
+        <a href="#/" aria-current={route.name === 'home' ? 'page' : undefined}>
+          <Icon name="home" filled={route.name === 'home'} /><span>Home</span>
+        </a>
+        <a href="#/search" aria-current={route.name === 'search' ? 'page' : undefined}>
+          <Icon name="search" filled={route.name === 'search'} /><span>Search</span>
+        </a>
+        <a href="#/library" aria-current={route.name === 'library' ? 'page' : undefined}>
+          <Icon name="library" filled={route.name === 'library'} /><span>Library</span>
+        </a>
       </nav>
     </>
   )

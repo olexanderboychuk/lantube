@@ -6,11 +6,32 @@ import {
   QUALITIES, savedQuality, setSavedQuality,
 } from './api.js'
 
+const ICONS = {
+  play: <path d="M8 6.5 17.5 12 8 17.5z" />,
+  back: <path d="M15 5 8 12l7 7" />,
+  settings: <><path d="M4 8h8M17 8h3M4 16h3M11 16h9" /><circle cx="15" cy="8" r="2.2" /><circle cx="8" cy="16" r="2.2" /></>,
+  home: <path d="M3.5 10.5 12 4l8.5 6.5V19a1 1 0 0 1-1 1H14.5v-6h-5v6H4.5a1 1 0 0 1-1-1z" />,
+  search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m20 20-4.8-4.8" /></>,
+  library: <><path d="M4 6.5h11M4 11.5h11M4 16.5h7" /><path d="M16.5 13.5 21 16.5l-4.5 3z" /></>,
+  x: <path d="m6 6 12 12M18 6 6 18" />,
+  refresh: <path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1M20.5 4.5v4.4h-4.4" />,
+  shield: <path d="M12 3.5 5 6.5v5.3c0 3.9 2.9 7.4 7 8.7 4.1-1.3 7-4.8 7-8.7V6.5z" />,
+}
+
+export function Icon({ name, filled }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      {ICONS[name]}
+    </svg>
+  )
+}
+
 export function ErrorBox({ msg, onRetry }) {
   return (
     <div class="err" role="alert">
       <span>{msg}</span>
-      <button onClick={onRetry}>Retry</button>
+      <button class="btn" onClick={onRetry}>Retry</button>
     </div>
   )
 }
@@ -28,19 +49,23 @@ export function SkeletonList({ rows = 4 }) {
   )
 }
 
-export function VideoCard({ v, resume }) {
+export function VideoCard({ v, resume = 0 }) {
+  const stats = resume > 0
+    ? `Resume at ${fmtDur(resume)}`
+    : [v.viewCount ? fmtViews(v.viewCount) + ' views' : null,
+      v.published ? fmtAgo(v.published) : null].filter(Boolean).join(' · ')
+  const pct = resume > 0 && v.duration ? Math.min(100, (resume / v.duration) * 100) : 0
   return (
-    <a class="v row" href={`#/watch/${v.id}`}>
-      {v.thumbnail && <img class="th" src={v.thumbnail} loading="lazy" alt="" />}
+    <a class="v" href={`#/watch/${v.id}`}>
+      <span class="th">
+        {v.thumbnail && <img src={v.thumbnail} loading="lazy" alt="" />}
+        {v.duration ? <span class="dur">{fmtDur(v.duration)}</span> : null}
+        {pct > 0 ? <span class="prog"><i style={{ width: `${pct.toFixed(1)}%` }} /></span> : null}
+      </span>
       <span class="meta">
         <strong>{v.title}</strong>
-        <small>{v.channel}</small>
-        <small>
-          {[v.viewCount ? fmtViews(v.viewCount) + ' views' : null,
-            v.duration ? fmtDur(v.duration) : null,
-            v.published ? fmtAgo(v.published) : null,
-            resume > 0 ? `resume at ${fmtDur(resume)}` : null].filter(Boolean).join(' · ')}
-        </small>
+        {v.channel ? <small class="chan">{v.channel}</small> : null}
+        {stats ? <small>{stats}</small> : null}
       </span>
     </a>
   )
@@ -112,13 +137,13 @@ export function Search() {
     <>
       <form class="search" onSubmit={submit}>
         <input ref={inputRef} value={q} onInput={e => setQ(e.target.value)}
-          placeholder="Search videos and channels" aria-label="Search" autocomplete="off" />
-        <button type="submit">Go</button>
+          placeholder="Search" aria-label="Search" autocomplete="off" />
+        <button type="submit" aria-label="Search"><Icon name="search" /></button>
       </form>
       {err && <ErrorBox msg={err} onRetry={() => run(q.trim())} />}
       {!err && results === null && q.length > 0 && <SkeletonList rows={5} />}
       {results !== null && (results.length
-        ? results.map(v => <VideoCard key={v.id} v={v} />)
+        ? <div class="grid">{results.map(v => <VideoCard key={v.id} v={v} />)}</div>
         : <p class="empty">No matches. Try a shorter word.</p>)}
     </>
   )
@@ -170,17 +195,18 @@ export function Library() {
       <h2>Subscriptions</h2>
       <form class="addform" onSubmit={addSub}>
         <input value={input} onInput={e => setInput(e.target.value)}
-          placeholder="Channel link, @name or UC… id" aria-label="Channel to add" autocomplete="off" />
-        <button type="submit" disabled={busy}>{busy ? 'Adding…' : 'Add'}</button>
+          placeholder="Channel link or @name" aria-label="Channel to add" autocomplete="off" />
+        <button class="btn" type="submit" disabled={busy}>{busy ? 'Adding' : 'Add'}</button>
       </form>
+      <p class="hint">Accepts a channel link, an @name or a UC… id</p>
       {err && <ErrorBox msg={err} onRetry={() => load()} />}
       {subs === null && !err && <SkeletonList rows={2} />}
       {subs !== null && (subs.length > 0 && (
         <div class="subs">
           {subs.map(s => (
-            <a class="chip sub" key={s.id} href={`#/channel/${s.id}`}>
-              <span class="avatar sm" aria-hidden="true">{initial(s.title)}</span>
-              {s.title || s.id}
+            <a key={s.id} href={`#/channel/${s.id}`}>
+              <span class="avatar" aria-hidden="true">{initial(s.title)}</span>
+              <span class="n">{s.title || s.id}</span>
             </a>
           ))}
         </div>
@@ -188,7 +214,7 @@ export function Library() {
 
       <div class="sect-head">
         <h2>Feed</h2>
-        <button class="chip" onClick={() => load(true)}>Refresh</button>
+        <button class="chip row" onClick={() => load(true)}><Icon name="refresh" />Refresh</button>
       </div>
       {feed !== null && (feed.length
         ? feed.map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)
@@ -197,7 +223,7 @@ export function Library() {
       <h2>Playlists</h2>
       {lists !== null && lists.map(p => (
         <section key={p.id}>
-          <h3>{p.name} <small class="mut">{p.items.length}</small></h3>
+          <h3>{p.name}<span class="count">{p.items.length}</span></h3>
           {p.items.length ? p.items.map(v => (
             <div class="prow" key={v.id}>
               <VideoCard v={v} />
@@ -207,7 +233,7 @@ export function Library() {
                     await sendJSON(`/api/playlists/${p.id}/${v.id}`, 'DELETE')
                     await load()
                   } catch (e) { setErr(e.message) }
-                }}>✕</button>
+                }}><Icon name="x" /></button>
             </div>
           )) : <p class="empty">Save videos from the watch page and they land in Watch later.</p>}
         </section>
@@ -239,7 +265,7 @@ export function ChannelPage({ id }) {
       <div class="chhead">
         <span class="avatar" aria-hidden="true">{initial(ch.title)}</span>
         <h2>{ch.title}</h2>
-        <button class={ch.subscribed ? 'chip on' : 'chip'} onClick={toggle}
+        <button class={ch.subscribed ? 'chip' : 'chip primary'} onClick={toggle}
           aria-pressed={ch.subscribed}>
           {ch.subscribed ? 'Subscribed' : 'Subscribe'}
         </button>
@@ -517,9 +543,9 @@ export function Watch({ id }) {
   if (!video) {
     return (
       <div class="watch-skel">
-        <div class="skel-th big" />
+        <div class="skel-th" />
         <div class="skel-l"><i /><i /></div>
-        <p><small>Preparing stream — playback starts while the rest is fetched; replays are instant.</small></p>
+        <p>Preparing stream — playback starts while the rest is fetched. Replays are instant.</p>
       </div>
     )
   }
@@ -546,13 +572,16 @@ export function Watch({ id }) {
         )}
       </div>
       {qrow}
-      {busy && <p class="meta-line"><small>Switching quality…</small></p>}
-      <h2>{video.title}</h2>
-      <p class="meta-line"><small>
-        {video.channel} · {fmtDur(video.duration)} · {fmtViews(video.viewCount)} views ·{' '}
-        {video.stream.height}p {video.stream.ext} ·{' '}
-        {video.stream.size ? `${(video.stream.size / 1048576).toFixed(1)} MB` : 'streaming'}
-      </small></p>
+      {busy && <p class="meta-line">Switching quality</p>}
+      <h2 class="vtitle">{video.title}</h2>
+      <p class="stats">
+        {fmtViews(video.viewCount)} views · {fmtDur(video.duration)}
+        {video.published ? ` · ${fmtAgo(video.published)}` : ''}
+      </p>
+      <p class="stream">
+        {video.stream.height}p {video.stream.ext.toUpperCase()} ·{' '}
+        {video.stream.size ? `${(video.stream.size / 1048576).toFixed(1)} MB file` : 'streaming'}
+      </p>
       {video.channel && (
         <div class="chrow">
           {video.channelId
@@ -561,9 +590,9 @@ export function Watch({ id }) {
           {video.channelId
             ? <a class="chname" href={`#/channel/${video.channelId}`}>{video.channel}</a>
             : <span class="chname">{video.channel}</span>}
-          <button class={saved ? 'chip on' : 'chip'} onClick={toggleSave}>{saved ? 'Saved' : 'Save'}</button>
+          <button class={saved ? 'chip' : 'chip primary'} onClick={toggleSave}>{saved ? 'Saved' : 'Save'}</button>
           {video.channelId && (
-            <button class={video.subscribed ? 'chip on' : 'chip'} onClick={toggleSub}
+            <button class={video.subscribed ? 'chip' : 'chip primary'} onClick={toggleSub}
               aria-pressed={video.subscribed}>
               {video.subscribed ? 'Subscribed' : 'Subscribe'}
             </button>
@@ -571,11 +600,10 @@ export function Watch({ id }) {
         </div>
       )}
       {segs.length > 0 && (
-        <p class="meta-line">
-          <button class="sb-chip" onClick={() => document.dispatchEvent(new Event('open-settings'))}>
-            SponsorBlock: {segs.length} segment{segs.length === 1 ? '' : 's'} · settings
-          </button>
-        </p>
+        <button class="sb-line" onClick={() => document.dispatchEvent(new Event('open-settings'))}>
+          <Icon name="shield" />
+          <span><b>{segs.length}</b> SponsorBlock segment{segs.length === 1 ? '' : 's'} · Settings</span>
+        </button>
       )}
       <Toast toast={toast} onAction={onToastAction} />
     </>
@@ -598,7 +626,7 @@ export function SettingsDialog({ dialogRef }) {
   return (
     <dialog ref={dialogRef}>
       <h3>SponsorBlock</h3>
-      <p><small>skip = jump past the segment · ask = show a Skip button · off = ignore</small></p>
+      <p>Skip jumps past the segment. Ask shows a Skip button. Off leaves the segment in.</p>
       {SB_CATEGORIES.map(([c, name]) => (
         <label class="setrow" key={c}>
           <span>{name}</span>
@@ -618,7 +646,7 @@ export function SettingsDialog({ dialogRef }) {
           <option value="light">Light</option>
         </select>
       </label>
-      <button onClick={() => dialogRef.current?.close()}>Close</button>
+      <button class="btn" onClick={() => dialogRef.current?.close()}>Close</button>
     </dialog>
   )
 }

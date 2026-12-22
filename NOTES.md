@@ -138,6 +138,20 @@
 - Known: `DELETE /api/playlists/{id}/{vid}` returns ok even when nothing was removed; harmless.
 - Known: feed videos aren't deduped against search results by design (they are separate lists).
 
+## UI redesign pass (2026-12-22)
+- Colour tokens are now the measured YouTube dark ramp (`#0f0f0f` page, `#212121` surface,
+  `#303030` hairline, `#f1f1f1`/`#aaaaaa` text) with violet dropped; red is only the
+  watch-position language: the wordmark glyph, the seek-bar fill, the resume line under a
+  partially watched thumbnail. Type is Roboto-then-system (`Roboto` ships on Android, no webfont —
+  an offline PWA must not depend on fonts.googleapis.com). Controls radius 8, thumbnails 12,
+  tab bar 48 px (was a 2-column grid with 3 items: Library wrapped onto a second row).
+- `GET /api/playlists` marshalled an empty list as `items: null`, so the Library screen threw
+  on `p.items.length`; `listPlaylists` now always returns `[]`.
+- PWA icons redrawn: red play glyph on `#0f0f0f` (was a violet YouTube-lookalike tile), written
+  with the same pure-Python PNG writer.
+- Not done: a desktop layout (sidebar/wide grid) — the app is phone-sized by design, so the
+  column stays 430 px.
+
 ## Step 6 — PWA + Caddy HTTPS
 - Service worker (`web/public/sw.js`): network-first with cache fallback for navigations and
   hashed `/assets/` only; `/api/*` is never intercepted, so Range streaming and HLS segments
