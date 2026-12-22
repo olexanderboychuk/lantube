@@ -29,11 +29,11 @@ type cookieJar struct {
 // tell "no export yet" from a broken file. Comments, blank lines, CR and a UTF-8
 // BOM are tolerated; malformed lines and non-YouTube domains are dropped.
 func readCookieJar(path string) (*cookieJar, error) {
-	raw, err := os.ReadFile(path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	fi, err := os.Stat(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +41,7 @@ func readCookieJar(path string) (*cookieJar, error) {
 	jar := &cookieJar{
 		Path:          path,
 		ModTime:       fi.ModTime().UTC(),
+		Cookies:       []*http.Cookie{},
 		WorldReadable: fi.Mode().Perm()&0o077 != 0,
 	}
 
@@ -62,9 +63,11 @@ func readCookieJar(path string) (*cookieJar, error) {
 			continue
 		}
 		domain, pathOK, secure, expires, name, value := f[0], f[2], f[3], f[4], f[5], f[6]
-		if name == "" || value == "" || !strings.Contains(domain, "youtube.com") {
+		if name == "" || value == "" || !ytDomain(domain) {
 			continue
 		}
+		// An expiry that is not an integer drops the whole line; a float-formatted
+		// export would show up as a smaller Auth.Count, not as an error.
 		exp, err := strconv.ParseInt(expires, 10, 64)
 		if err != nil {
 			continue
@@ -90,16 +93,30 @@ func readCookieJar(path string) (*cookieJar, error) {
 		}
 	}
 	for _, name := range []string{"SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"} {
-		for _, c := range jar.Cookies {
-			if c.Name == name {
-				jar.Auth.SID = c.Value
-				break
-			}
-		}
-		if jar.Auth.SID != "" {
+		if v := sidValue(jar.Cookies, name); v != "" {
+			jar.Auth.SID = v
 			break
 		}
 	}
 	jar.Auth.LoggedIn = loginInfo && jar.Auth.SID != ""
 	return jar, nil
+}
+
+// ytDomain accepts youtube.com and its subdomains only. A lookalike domain in the
+// file must not have its cookies attached to a YouTube request, nor be used to sign.
+func ytDomain(domain string) bool {
+	return domain == "youtube.com" || strings.HasSuffix(domain, ".youtube.com")
+}
+
+// sidValue prefers the cookie scoped to .youtube.com, so a host-scoped duplicate
+// cannot shadow the one every YouTube host sends.
+func sidValue(cookies []*http.Cookie, name string) string {
+	for _, wide := range []bool{false, true} {
+		for _, c := range cookies {
+			if c.Name == name && (wide || c.Domain == ".youtube.com") {
+				return c.Value
+			}
+		}
+	}
+	return ""
 }

@@ -20,9 +20,11 @@ func TestReadCookieJarBasics(t *testing.T) {
 	path := writeJar(t, "\ufeff# Netscape HTTP Cookie File\n"+
 		"#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tabc\r\n"+
 		"\n"+
-		"junk\tline\n"+
+		"junk\tTRUE\t/\n"+
 		".youtube.com\tFALSE\t/\tFALSE\t1\tSAPISID\texpired\r\n"+
 		"example.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tnope\n"+
+		"youtube.com.example.org\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tsapEVIL\r\n"+
+		"nonyoutube.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-3PAPISID\tsapEVIL2\n"+
 		".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tsession\n", 0o600)
 
 	jar, err := readCookieJar(path)
@@ -39,6 +41,23 @@ func TestReadCookieJarBasics(t *testing.T) {
 	}
 	if jar.Cookies[0].Name != "LOGIN_INFO" || jar.Cookies[1].Name != "PREF" {
 		t.Errorf("names = %q, %q", jar.Cookies[0].Name, jar.Cookies[1].Name)
+	}
+	// CR from a Windows export must not stick to the value, and the two expiry
+	// kinds must stay distinguishable: dated cookie vs session cookie.
+	if jar.Cookies[0].Value != "abc" || jar.Cookies[1].Value != "session" {
+		t.Errorf("values = %q, %q — want CR stripped", jar.Cookies[0].Value, jar.Cookies[1].Value)
+	}
+	if jar.Cookies[0].Expires.IsZero() {
+		t.Error("LOGIN_INFO keeps a dated expiry, got a zero one")
+	}
+	if !jar.Cookies[1].Expires.IsZero() {
+		t.Errorf("PREF is a session cookie, got Expires %v", jar.Cookies[1].Expires)
+	}
+	if !jar.Cookies[0].Secure {
+		t.Error("the TRUE secure flag was not parsed")
+	}
+	if jar.Auth.SID != "" {
+		t.Errorf("SID = %q, want none: SAPISID expired, lookalike domains dropped", jar.Auth.SID)
 	}
 	if jar.Auth.Count != 2 {
 		t.Errorf("Auth.Count = %d, want 2", jar.Auth.Count)
@@ -82,13 +101,36 @@ func TestCookieAuthDetection(t *testing.T) {
 			if jar.Auth.SID != tc.wantSID {
 				t.Errorf("SID = %q, want %q", jar.Auth.SID, tc.wantSID)
 			}
-			if tc.want && jar.Auth.SID == "" {
-				t.Error("SID must be found even when LoggedIn is false")
-			}
 			if jar.Auth.Count != len(jar.Cookies) {
 				t.Errorf("Count = %d, want %d", jar.Auth.Count, len(jar.Cookies))
 			}
 		})
+	}
+}
+
+func TestCookieJarDomainAndScope(t *testing.T) {
+	path := writeJar(t, "www.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tsapHOST\n"+
+		".youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tsapWIDE\n"+
+		"music.youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\thostonly\n", 0o600)
+	jar, err := readCookieJar(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jar.Cookies) != 3 {
+		t.Fatalf("cookies = %d, want 3", len(jar.Cookies))
+	}
+	if jar.Auth.SID != "sapWIDE" {
+		t.Errorf("SID = %q, want the .youtube.com-scoped value", jar.Auth.SID)
+	}
+
+	narrow := writeJar(t, "music.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tonlyHost\n"+
+		"music.youtube.com\tTRUE\t/\tTRUE\t1893456000\tLOGIN_INFO\tabc\n", 0o600)
+	jar, err = readCookieJar(narrow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jar.Auth.SID != "onlyHost" || !jar.Auth.LoggedIn {
+		t.Errorf("auth = %+v, want a host-scoped jar still usable", jar.Auth)
 	}
 }
 
