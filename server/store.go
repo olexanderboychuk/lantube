@@ -112,6 +112,42 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS yt_items(
+		kind TEXT NOT NULL,
+		video_id TEXT NOT NULL,
+		title TEXT NOT NULL DEFAULT '',
+		thumbnail TEXT NOT NULL DEFAULT '',
+		channel_id TEXT NOT NULL DEFAULT '',
+		channel TEXT NOT NULL DEFAULT '',
+		duration REAL NOT NULL DEFAULT 0,
+		views INTEGER NOT NULL DEFAULT 0,
+		published INTEGER NOT NULL DEFAULT 0,
+		grp TEXT NOT NULL DEFAULT '',
+		position INTEGER NOT NULL DEFAULT 0,
+		fetched_at INTEGER NOT NULL,
+		PRIMARY KEY(kind, video_id))`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS watch_events(
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		video_id TEXT NOT NULL,
+		started_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		position REAL NOT NULL DEFAULT 0,
+		completed INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS account_state(
+		id INTEGER PRIMARY KEY CHECK(id=1),
+		state TEXT NOT NULL,
+		message TEXT NOT NULL DEFAULT '',
+		blocked_until INTEGER NOT NULL DEFAULT 0,
+		updated_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -529,4 +565,196 @@ func (s *Store) addToPlaylist(playlistID int64, it playlistItem, at time.Time) e
 func (s *Store) removeFromPlaylist(playlistID int64, videoID string) error {
 	_, err := s.db.Exec(`DELETE FROM playlist_items WHERE playlist_id=? AND video_id=?`, playlistID, videoID)
 	return err
+}
+
+// replacePlaylistItems overwrites a whole playlist in the feed order YouTube gave it.
+func (s *Store) replacePlaylistItems(playlistID int64, items []playlistItem, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM playlist_items WHERE playlist_id=?`, playlistID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	for i, it := range items {
+		if _, err := tx.Exec(`INSERT INTO playlist_items(playlist_id, video_id, title, thumbnail, channel, duration, position, added_at)
+			VALUES(?,?,?,?,?,?,?,?)`, playlistID, it.ID, it.Title, it.Thumbnail, it.Channel, it.Duration, i, at.Unix()); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) replaceYTItems(kind string, items []ytItem, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM yt_items WHERE kind=?`, kind); err != nil {
+		tx.Rollback()
+		return err
+	}
+	for i, it := range items {
+		if _, err := tx.Exec(`INSERT INTO yt_items(kind, video_id, title, thumbnail, channel_id, channel, duration, views, published, grp, position, fetched_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+			kind, it.ID, it.Title, it.Thumbnail, it.ChannelID, it.Channel, it.Duration, it.Views, it.Published, it.Group, i, at.Unix()); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ytItems(kind string, limit int) []ytItem {
+	rows, err := s.db.Query(`SELECT video_id, title, channel, channel_id, thumbnail, duration, views, published, grp
+		FROM yt_items WHERE kind=? ORDER BY position LIMIT ?`, kind, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []ytItem
+	for rows.Next() {
+		var it ytItem
+		if rows.Scan(&it.ID, &it.Title, &it.Channel, &it.ChannelID, &it.Thumbnail, &it.Duration, &it.Views, &it.Published, &it.Group) != nil {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// watchEvent is one watching session: position reports closer than watchSessionGap keep updating
+// the same row instead of writing one per heartbeat.
+type watchEvent struct {
+	ID        int64   `json:"id"`
+	VideoID   string  `json:"videoId"`
+	Title     string  `json:"title"`
+	Channel   string  `json:"channel"`
+	Thumbnail string  `json:"thumbnail"`
+	Duration  float64 `json:"duration"`
+	Position  float64 `json:"position"`
+	StartedAt int64   `json:"startedAt"`
+	Completed bool    `json:"completed"`
+}
+
+const watchSessionGap = 600 // seconds
+
+// isFinished is the 95 % rule; a video whose duration is unknown is never finished.
+func isFinished(position, duration float64) bool {
+	return duration > 0 && position >= 0.95*duration
+}
+
+func (s *Store) recordWatch(videoID string, position, duration float64, at time.Time) error {
+	var id int64
+	var updatedAt int64
+	openSession := s.db.QueryRow(`SELECT id, updated_at FROM watch_events WHERE video_id=? ORDER BY updated_at DESC LIMIT 1`,
+		videoID).Scan(&id, &updatedAt) == nil
+	done := 0
+	if isFinished(position, duration) {
+		done = 1
+	}
+	if openSession && at.Unix()-updatedAt <= watchSessionGap {
+		_, err := s.db.Exec(`UPDATE watch_events SET position=?, completed=?, updated_at=? WHERE id=?`, position, done, at.Unix(), id)
+		return err
+	}
+	if position < 5 { // a browse-and-leave is not a watch
+		return nil
+	}
+	_, err := s.db.Exec(`INSERT INTO watch_events(video_id, started_at, updated_at, position, completed) VALUES(?,?,?,?,?)`,
+		videoID, at.Unix(), at.Unix(), position, done)
+	return err
+}
+
+// watchEvents lists the newest sessions with the video metadata joined in, so a card still reads
+// right after the LRU evicted the file.
+func (s *Store) watchEvents(limit int) []watchEvent {
+	rows, err := s.db.Query(`SELECT e.id, e.video_id, e.position, e.started_at, e.completed, v.metadata
+		FROM watch_events e LEFT JOIN videos v ON v.video_id=e.video_id ORDER BY e.updated_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []watchEvent
+	for rows.Next() {
+		var e watchEvent
+		var done int
+		var meta []byte
+		if rows.Scan(&e.ID, &e.VideoID, &e.Position, &e.StartedAt, &done, &meta) != nil {
+			continue
+		}
+		e.Completed = done != 0
+		var info ytInfo
+		if json.Unmarshal(meta, &info) == nil {
+			e.Title, e.Channel, e.Thumbnail, e.Duration = info.Title, info.Channel, info.Thumbnail, info.Duration
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func (s *Store) deleteWatchEvents(videoID string) error {
+	_, err := s.db.Exec(`DELETE FROM watch_events WHERE video_id=?`, videoID)
+	return err
+}
+
+func (s *Store) clearWatchEvents() error {
+	_, err := s.db.Exec(`DELETE FROM watch_events`)
+	return err
+}
+
+// finishedVideoIDs is what the account pages must not recommend again: sessions YouTube or our own
+// player saw to 95 %.
+func (s *Store) finishedVideoIDs() map[string]bool {
+	out := map[string]bool{}
+	rows, err := s.db.Query(`SELECT DISTINCT video_id FROM watch_events WHERE completed=1`)
+	if err != nil {
+		return out
+	}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out[id] = true
+		}
+	}
+	rows.Close()
+	rows, err = s.db.Query(`SELECT h.video_id, h.position, v.metadata FROM history h JOIN videos v ON v.video_id=h.video_id`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var pos float64
+		var meta []byte
+		if rows.Scan(&id, &pos, &meta) != nil {
+			continue
+		}
+		var info ytInfo
+		if json.Unmarshal(meta, &info) == nil && isFinished(pos, info.Duration) {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func (s *Store) setAccountState(st accountState, msg string, blockedUntil time.Time, at time.Time) error {
+	blocked := blockedUntil.Unix()
+	if blockedUntil.IsZero() { // time.Time{} would store year 1 as a real timestamp
+		blocked = 0
+	}
+	_, err := s.db.Exec(`INSERT INTO account_state(id, state, message, blocked_until, updated_at) VALUES(1,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET state=excluded.state, message=excluded.message,
+			blocked_until=excluded.blocked_until, updated_at=excluded.updated_at`,
+		st, msg, blocked, at.Unix())
+	return err
+}
+
+func (s *Store) accountStateRow() (st accountState, msg string, blockedUntil int64, updatedAt int64) {
+	if s.db.QueryRow(`SELECT state, message, blocked_until, updated_at FROM account_state WHERE id=1`).
+		Scan(&st, &msg, &blockedUntil, &updatedAt) != nil {
+		return "", "", 0, 0
+	}
+	return st, msg, blockedUntil, updatedAt
 }
