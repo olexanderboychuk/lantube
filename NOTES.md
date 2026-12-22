@@ -98,3 +98,25 @@
   is stored, and the meta update hides the tier the video cannot serve.
 - streamFormat describes the tier actually served (ladder lookup by height, m4a audio);
   rows without a ladder fall back to the extraction's requested_formats.
+
+- HLS streaming (step 4 final): true progressive playback without Shaka or DASH. yt-dlp
+  returns HLS master URLs natively; `hls.go` fetches it server-side and rewrites master and
+  child playlists so every absolute Google URL becomes `GET /api/gp/{token}` (base64 of
+  UA + newline + URL). The proxy replays it with the stored UA, accepts only
+  manifest.googlevideo.com / *.googlevideo.com with paths `/videoplayback` or
+  `/api/manifest/hls_playlist`, and streams in 64 KiB chunks. Clients never see YouTube URLs.
+- Master variants are capped at the requested quality (if the whole ladder sits above the
+  cap the smallest variant is kept, so the player still gets a manifest). iPhone/iPad user
+  agents get avc1-only variants; VP9/AV1 masters would stall iOS native playback.
+- Go ServeMux rejects `GET /api/hls/{id}.m3u8` (a segment with a wildcard must contain only
+  the wildcard) → the route is `/api/hls/{id}`; Content-Type tells the player it is a manifest.
+- Frontend: iPhone/iPad UA + canPlayType → native HLS; everything else hls.js. One hls.js
+  instance and one master per video (requested at quality=1080, the full ladder): quality
+  chips set `hls.currentLevel`, which switches inside the live buffer without touching
+  position or play state. Re-attaching per quality change (or `loadSource`) recreates the
+  MediaSource and resets position — measured, not assumed. Desktop Chrome answers
+  canPlayType HLS "maybe" but stalls on SUBTITLES renditions, so native is used on iOS only.
+  A fatal hls.js error falls back to the whole-file mp4 mode; quality switches no longer
+  unmount the player (busy flag) and no longer re-trigger the resume seek.
+- HLS mode never downloads a file: `video.stream.size` shows "streaming"; the whole-file
+  tiers remain the fallback and are unchanged.

@@ -85,6 +85,13 @@ func TestStreamFormatFromLadder(t *testing.T) {
 	if f := old.streamFormat(360); f.Height != 360 || f.Vcodec != "avc1.4D401E" {
 		t.Fatalf("legacy: %+v", f)
 	}
+	// ladder above the request describes the smallest variant actually served
+	tiny := ytInfo{ID: testID, Formats: []ytFormat{
+		{Ext: "mp4", Vcodec: "avc1.4D401F", Height: 480}, {Ext: "mp4", Vcodec: "vp09", Height: 720},
+	}}
+	if f := tiny.streamFormat(360); f.Height != 480 {
+		t.Fatalf("floor pick: %+v, want 480", f)
+	}
 }
 
 func TestQualityIsolation(t *testing.T) {
@@ -156,7 +163,7 @@ func mustJSON(id, title string) []byte {
 // and its stored meta must stop advertising 720/1080.
 func TestPhantomQualityFallsBackTo360(t *testing.T) {
 	store := newTestStore(t)
-	oldDir, oldMax, oldFn := videosDir, cacheMaxBytes, downloadFn
+	oldDir, oldMax, oldFn, oldMetaFn := videosDir, cacheMaxBytes, downloadFn, metaFn
 	cacheMaxBytes = 1500 << 20
 	videosDir = t.TempDir()
 	downloadFn = func(id string, quality int) (ytInfo, string, error) {
@@ -172,7 +179,12 @@ func TestPhantomQualityFallsBackTo360(t *testing.T) {
 			{Ext: "mp4", Vcodec: "avc1", Height: 360}, {Ext: "m4a", Acodec: "mp4a.40.2"},
 		}}, path, nil
 	}
-	t.Cleanup(func() { videosDir, cacheMaxBytes, downloadFn = oldDir, oldMax, oldFn })
+	t.Cleanup(func() { videosDir, cacheMaxBytes, downloadFn, metaFn = oldDir, oldMax, oldFn, oldMetaFn })
+	metaFn = func(id string) (ytInfo, error) { // mp4 mode, ladder caps at 360
+		return ytInfo{ID: id, Title: "caps at 360", Duration: 100, Formats: []ytFormat{
+			{Ext: "mp4", Vcodec: "avc1", Height: 360}, {Ext: "mp4", Acodec: "mp4a.40.2"},
+		}}, nil
+	}
 
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)
@@ -216,7 +228,7 @@ func TestPhantomQualityFallsBackTo360(t *testing.T) {
 // An HD-capable download must refresh stored metadata so chips become accurate.
 func TestMetaRefreshOnHDDownload(t *testing.T) {
 	store := newTestStore(t)
-	oldDir, oldMax, oldFn := videosDir, cacheMaxBytes, downloadFn
+	oldDir, oldMax, oldFn, oldMetaFn := videosDir, cacheMaxBytes, downloadFn, metaFn
 	cacheMaxBytes = 1500 << 20
 	videosDir = t.TempDir()
 	hdLadder := []ytFormat{
@@ -233,7 +245,10 @@ func TestMetaRefreshOnHDDownload(t *testing.T) {
 		}
 		return ytInfo{ID: id, Title: "ladder", Duration: 100, Formats: hdLadder}, path, nil
 	}
-	t.Cleanup(func() { videosDir, cacheMaxBytes, downloadFn = oldDir, oldMax, oldFn })
+	t.Cleanup(func() { videosDir, cacheMaxBytes, downloadFn, metaFn = oldDir, oldMax, oldFn, oldMetaFn })
+	metaFn = func(id string) (ytInfo, error) { // mp4 mode, ladder reaches 720
+		return ytInfo{ID: id, Title: "ladder", Duration: 100, Formats: hdLadder}, nil
+	}
 
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, path, nil)

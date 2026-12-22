@@ -8,6 +8,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "hls.js": "^1.7.5",
     "preact": "^10.25.4"
   },
   "devDependencies": {

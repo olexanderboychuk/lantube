@@ -44,6 +44,7 @@ type videoResp struct {
 	Resume     float64    `json:"resume"`
 	Stream     streamResp `json:"stream"`
 	Qualities  []int      `json:"qualities"`
+	HLS        string     `json:"hls,omitempty"`
 }
 
 func handleVideo(store *Store) http.HandlerFunc {
@@ -58,16 +59,28 @@ func handleVideo(store *Store) http.HandlerFunc {
 			httpErr(w, http.StatusBadRequest, "invalid quality")
 			return
 		}
-		info, path, err := ensureVideo(store, id, quality)
-		if err != nil {
-			log.Printf("fetch %s q%d: %v", id, quality, err)
-			httpErr(w, http.StatusBadGateway, "could not fetch video; try Retry")
-			return
+		var info ytInfo
+		var path string
+		manifest := ""
+		if hInfo, hManifest, err := ensureHls(store, id); err == nil {
+			info, manifest = hInfo, hManifest
+		}
+		if manifest == "" {
+			// Streaming unavailable: whole-file mp4 mode (download once, Range-serve).
+			var err error
+			info, path, err = ensureVideo(store, id, quality)
+			if err != nil {
+				log.Printf("fetch %s q%d: %v", id, quality, err)
+				httpErr(w, http.StatusBadGateway, "could not fetch video; try Retry")
+				return
+			}
 		}
 		f := info.streamFormat(quality)
 		size := int64(0)
-		if fi, err := statFile(path); err == nil {
-			size = fi
+		if path != "" {
+			if fi, err := statFile(path); err == nil {
+				size = fi
+			}
 		}
 		resume, _ := store.historyPos(id)
 		resp := videoResp{
@@ -75,6 +88,9 @@ func handleVideo(store *Store) http.HandlerFunc {
 			UploadDate: info.UploadDate, Duration: info.Duration, ViewCount: info.ViewCount, Resume: resume,
 			Stream:    streamResp{Ext: f.Ext, Height: f.Height, Width: f.Width, Vcodec: f.Vcodec, Acodec: f.Acodec, Size: size},
 			Qualities: availableQualities(info),
+		}
+		if manifest != "" {
+			resp.HLS = "/api/hls/" + id
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)

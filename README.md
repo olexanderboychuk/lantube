@@ -44,6 +44,7 @@ Manual Range check against a cached video (expect `206`):
 
 ```sh
 curl -s -o /dev/null -D - -H 'Range: bytes=0-1023' http://localhost:8060/api/stream/dQw4w9WgXcQ | head -5
+curl -s 'http://localhost:8060/api/hls/aqz-KE-bpKQ?quality=720' | grep -c '#EXT-X-STREAM' # >0 = HLS master
 ```
 
 Search: `curl -s 'http://localhost:8060/api/search?q=despacito' | jq '.results | length'` (expect `15`).
@@ -57,6 +58,8 @@ Search: `curl -s 'http://localhost:8060/api/search?q=despacito' | jq '.results |
 | `GET /api/search?q=` | `ytsearch15` results (id/title/channel/duration/views/thumbnail), cached 30 min |
 | `GET /api/recent` | last 20 cached videos — the home screen list |
 | `GET /api/videos/{id}/segments` | SponsorBlock segments (hash-prefix lookup, 1 h cache) |
+| `GET /api/hls/{id}?quality=` | rewritten HLS master (variant cap, iPhone-safe codecs) — streaming without a full download |
+| `GET /api/gp/{token}` | proxy for the manifest's child playlists and segments; YouTube URLs never reach the client |
 | `GET, PUT /api/history` | watch progress: continue-watching list / save position |
 | `GET /` | Preact app (`web/dist`, built with Vite) |
 

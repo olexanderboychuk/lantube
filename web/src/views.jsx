@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
+import Hls from 'hls.js'
 import {
   getJSON, fmtDur, fmtViews, saveProgress,
   SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
@@ -122,6 +123,24 @@ export function Search() {
   )
 }
 
+// Pick the level closest to (below) the requested quality; hls.js switches
+// levels inside one manifest without touching play state or position.
+function applyLevel(hls, quality) {
+  const lv = hls.levels || []
+  let pick = -1
+  for (let i = 0; i < lv.length; i++) {
+    const h = lv[i].height || 0
+    if (h && h <= quality && (pick < 0 || lv[pick].height < h)) pick = i
+  }
+  if (pick < 0) { // nothing at or under the cap: use the smallest
+    for (let i = 0; i < lv.length; i++) {
+      const h = lv[i].height || 0
+      if (h && (pick < 0 || lv[pick].height > h)) pick = i
+    }
+  }
+  if (pick >= 0) hls.currentLevel = pick
+}
+
 export function Watch({ id }) {
   const [video, setVideo] = useState(null)
   const [segs, setSegs] = useState([])
@@ -132,19 +151,29 @@ export function Watch({ id }) {
   const [prog, setProg] = useState(0)
   const [quality, setQuality] = useState(savedQuality())
   const [quals, setQuals] = useState([360])
+  const [hlsFailed, setHlsFailed] = useState(false)
   const videoRef = useRef(null)
   const lastSaved = useRef(0)
   const resumed = useRef(false)
   const handled = useRef(new Set()) // segments already acted on in this mount
+  const lastId = useRef('')
+  const [busy, setBusy] = useState(false)
 
   const load = async () => {
+    const isNew = lastId.current !== id
+    lastId.current = id
     setErr('')
-    setVideo(null)
-    setSegs([])
     setAsk(null)
-    resumed.current = false
-    handled.current = new Set()
     setSb(sbSettings())
+    if (isNew) {
+      setVideo(null)
+      setSegs([])
+      setHlsFailed(false)
+      resumed.current = false
+      handled.current = new Set()
+    } else {
+      setBusy(true) // quality switch: keep the player mounted, playback keeps going
+    }
     try {
       const [v, s] = await Promise.all([
         getJSON(`/api/videos/${id}?quality=${quality}`),
@@ -154,7 +183,8 @@ export function Watch({ id }) {
       setVideo(v)
       setQuals(Array.isArray(v.qualities) && v.qualities.length ? v.qualities : [360])
       setSegs(s || [])
-    } catch (e) { setErr(e.message) }
+    } catch (e) { setErr(e.message); setVideo(null) }
+    setBusy(false)
   }
   useEffect(load, [id, quality])
 
@@ -162,6 +192,63 @@ export function Watch({ id }) {
     const sync = () => setSb(sbSettings())
     document.addEventListener('sb-changed', sync)
     return () => document.removeEventListener('sb-changed', sync)
+  }, [])
+  const hlsRef = useRef(null)
+  const hlsEl = useRef(null)
+  const hlsId = useRef('')
+  useEffect(() => {
+    const v = videoRef.current
+    if (!video) return
+    const mp4Url = `/api/stream/${video.id}?quality=${quality}`
+    const resumeAfter = () => { // a src swap pauses the element; restore the play intent
+      const wasPlaying = !v.paused && !v.ended
+      const t = v.currentTime
+      if (wasPlaying) v.addEventListener('loadedmetadata', () => { v.currentTime = t; v.play() }, { once: true })
+    }
+    if (!video.hls || hlsFailed) {
+      // whole-file mode (or HLS failed on this device): Range-served mp4
+      if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null }
+      resumeAfter()
+      v.src = mp4Url
+      return
+    }
+    const url = `/api/hls/${video.id}?quality=${quality}`
+    const native = () => v.canPlayType('application/vnd.apple.mpegurl')
+    if (/iPhone|iPad|iPod|AppleTV/i.test(navigator.userAgent) && native()) {
+      resumeAfter() // iOS: native HLS, server picked avc1 variants
+      v.src = url
+      return
+    }
+    if (Hls.isSupported()) {
+      // One instance and one master manifest per video: quality chips only
+      // change hls.currentLevel, so buffer, position and play state survive.
+      const wasPlaying = !v.paused && !v.ended
+      let hls = hlsRef.current
+      if (!hls || hlsEl.current !== v || hlsId.current !== video.id) {
+        if (hls) hls.destroy()
+        hls = new Hls({ maxBufferLength: 30 })
+        hlsRef.current = hls
+        hlsEl.current = v
+        hlsId.current = video.id
+        hls.attachMedia(v)
+        hls.loadSource(`/api/hls/${video.id}?quality=1080`) // full ladder; quality picked client-side
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          applyLevel(hls, quality)
+          if (wasPlaying) v.play()
+        })
+        hls.on(Hls.Events.ERROR, (_, d) => {
+          if (d.fatal) { hls.destroy(); hlsRef.current = null; hlsEl.current = null; hlsId.current = ''; setHlsFailed(true) }
+        })
+      } else {
+        applyLevel(hls, quality)
+      }
+      return
+    }
+    if (native()) { v.src = url; return }
+    setHlsFailed(true)
+  }, [id, quality, hlsFailed, video === null])
+  useEffect(() => () => {
+    if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null }
   }, [])
 
   useEffect(() => {
@@ -270,7 +357,7 @@ export function Watch({ id }) {
       <div class="watch-skel">
         <div class="skel-th big" />
         <div class="skel-l"><i /><i /></div>
-        <p><small>Fetching video — the first play downloads and merges once; replays are instant.</small></p>
+        <p><small>Preparing stream — playback starts while the rest is fetched; replays are instant.</small></p>
       </div>
     )
   }
@@ -279,7 +366,7 @@ export function Watch({ id }) {
     <>
       <div class="player">
         <video ref={videoRef} controls playsinline preload="metadata"
-          poster={video.thumbnail} src={`/api/stream/${video.id}?quality=${quality}`}
+          poster={video.thumbnail}
           onTimeUpdate={tick} onLoadedMetadata={tick} onPause={() => save(true)}
           onEnded={() => save(true)} />
         <div class="cbar" aria-hidden="true">
@@ -297,10 +384,12 @@ export function Watch({ id }) {
         )}
       </div>
       {qrow}
+      {busy && <p class="meta-line"><small>Switching quality…</small></p>}
       <h2>{video.title}</h2>
       <p class="meta-line"><small>
         {video.channel} · {fmtDur(video.duration)} · {fmtViews(video.viewCount)} views ·{' '}
-        {video.stream.height}p {video.stream.ext} · {(video.stream.size / 1048576).toFixed(1)} MB
+        {video.stream.height}p {video.stream.ext} ·{' '}
+        {video.stream.size ? `${(video.stream.size / 1048576).toFixed(1)} MB` : 'streaming'}
       </small></p>
       {segs.length > 0 && (
         <p class="meta-line">

@@ -30,7 +30,7 @@ func newTestStore(t *testing.T) *Store {
 // writes payload as {id}.mp4. Returns the call counter.
 func setupFake(t *testing.T, payload []byte, ferr error, wantID string) *int {
 	t.Helper()
-	oldDir, oldMax, oldFn := videosDir, cacheMaxBytes, downloadFn
+	oldDir, oldMax, oldFn, oldMetaFn := videosDir, cacheMaxBytes, downloadFn, metaFn
 	videosDir = t.TempDir()
 	cacheMaxBytes = 1500 << 20
 	calls := 0
@@ -53,7 +53,12 @@ func setupFake(t *testing.T, payload []byte, ferr error, wantID string) *int {
 			RequestedFormats: []ytFormat{{FormatID: "230", Ext: "mp4", Height: 360, Width: 640, Vcodec: "avc1.4D401E", Acodec: "none"}, {FormatID: "140", Ext: "m4a", Vcodec: "none", Acodec: "mp4a.40.2"}},
 		}, path, nil
 	}
-	t.Cleanup(func() { videosDir, cacheMaxBytes, downloadFn = oldDir, oldMax, oldFn })
+	t.Cleanup(func() { videosDir, cacheMaxBytes, downloadFn, metaFn = oldDir, oldMax, oldFn, oldMetaFn })
+	// No HLS manifests in tests by default: exercises the whole-file mp4 mode.
+	metaFn = func(id string) (ytInfo, error) {
+		return ytInfo{ID: id, Title: "fake title", Duration: 100, Height: 360, Width: 640, Ext: "mp4",
+			RequestedFormats: []ytFormat{{FormatID: "230", Ext: "mp4", Height: 360, Width: 640, Vcodec: "avc1.4D401E", Acodec: "none"}, {FormatID: "140", Ext: "m4a", Vcodec: "none", Acodec: "mp4a.40.2"}}}, nil
+	}
 	return &calls
 }
 

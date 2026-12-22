@@ -25,13 +25,16 @@ var (
 )
 
 type ytFormat struct {
-	FormatID string  `json:"format_id"`
-	Ext      string  `json:"ext"`
-	Width    int     `json:"width"`
-	Height   int     `json:"height"`
-	Vcodec   string  `json:"vcodec"`
-	Acodec   string  `json:"acodec"`
-	TBR      float64 `json:"tbr"`
+	FormatID    string            `json:"format_id"`
+	Ext         string            `json:"ext"`
+	Width       int               `json:"width"`
+	Height      int               `json:"height"`
+	Vcodec      string            `json:"vcodec"`
+	Acodec      string            `json:"acodec"`
+	TBR         float64           `json:"tbr"`
+	Protocol    string            `json:"protocol"`
+	ManifestURL string            `json:"manifest_url"`
+	HTTPHeaders map[string]string `json:"http_headers"`
 }
 
 // ytInfo mirrors the fields we use from yt-dlp's info JSON.
@@ -76,7 +79,7 @@ func availableQualities(info ytInfo) []int {
 	}
 	hasM4A, h720, h1080 := false, false, false
 	for _, f := range info.Formats {
-		if f.Ext == "m4a" && strings.HasPrefix(f.Acodec, "mp4a") {
+		if strings.HasPrefix(f.Acodec, "mp4a") { // HLS audio variants carry ext=mp4
 			hasM4A = true
 		}
 		if f.Height >= 720 && strings.HasPrefix(f.Vcodec, "avc1") && f.Ext == "mp4" {
@@ -112,12 +115,23 @@ func (i *ytInfo) streamFormat(quality int) ytFormat {
 		}
 	}
 	if video == nil {
+		var best, smallest *ytFormat
 		for k := range i.Formats {
 			f := &i.Formats[k]
-			if f.Height == quality && f.Vcodec != "" && f.Vcodec != "none" {
-				video = f
-				break
+			if f.Vcodec == "" || f.Vcodec == "none" || f.Height == 0 {
+				continue
 			}
+			if smallest == nil || f.Height < smallest.Height {
+				smallest = f
+			}
+			if f.Height <= quality && (best == nil || f.Height > best.Height) {
+				best = f
+			}
+		}
+		if best != nil {
+			video = best
+		} else if smallest != nil {
+			video = smallest
 		}
 	}
 	if video == nil && audio == nil {

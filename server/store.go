@@ -45,6 +45,15 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS hls(
+		video_id TEXT PRIMARY KEY,
+		manifest TEXT NOT NULL,
+		ua TEXT NOT NULL,
+		expire INTEGER NOT NULL,
+		fetched_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS segments(
 		video_id TEXT PRIMARY KEY,
 		segments TEXT NOT NULL,
@@ -68,6 +77,23 @@ func (s *Store) putVideo(id string, meta []byte, path string) error {
 	_, err := s.db.Exec(`INSERT INTO videos(video_id, metadata, fetched_at, file_path) VALUES(?,?,?,?)
 		ON CONFLICT(video_id) DO UPDATE SET metadata=excluded.metadata, fetched_at=excluded.fetched_at, file_path=excluded.file_path`,
 		id, meta, time.Now().Unix(), path)
+	return err
+}
+
+func (s *Store) putHls(id, manifest, ua string, expire int64) error {
+	_, err := s.db.Exec(`INSERT INTO hls(video_id, manifest, ua, expire, fetched_at) VALUES(?,?,?,?,?)
+		ON CONFLICT(video_id) DO UPDATE SET manifest=excluded.manifest, ua=excluded.ua,
+		expire=excluded.expire, fetched_at=excluded.fetched_at`, id, manifest, ua, expire, time.Now().Unix())
+	return err
+}
+
+func (s *Store) hlsRow(id string) (manifest, ua string, expire int64, ok bool) {
+	err := s.db.QueryRow(`SELECT manifest, ua, expire FROM hls WHERE video_id=?`, id).Scan(&manifest, &ua, &expire)
+	return manifest, ua, expire, err == nil && manifest != ""
+}
+
+func (s *Store) deleteHls(id string) error {
+	_, err := s.db.Exec(`DELETE FROM hls WHERE video_id=?`, id)
 	return err
 }
 
