@@ -306,6 +306,24 @@ back into this document before implementation starts:
 
 Nothing else gets built until 1 and 2 come back working. Fixture files for the tests are captured
 here, with account-identifying values scrubbed.
+### Answers (measured 2026-12-22 with the exported jar and Task 3's client)
+
+1. **Yes.** Cookies + `SAPISIDHASH` + `Origin`/`Referer`/`X-Same-Domain: 1`/`X-Goog-AuthUser: 0` returns
+   signed-in pages for all four browse ids; cookies alone return the anonymous shell (0 items, HTTP 200).
+   `clientVersion` pinned `2.20251201.01.00`. Keep the signing step.
+2. Home `FEwhat_to_watch`: 24 cards on page 1 (17 `LOCKUP_CONTENT_TYPE_VIDEO`, 4 playlist/mix, 3 ads);
+   **17 usable videos**, enough to skip continuation plumbing in the first build. Channel name and channel
+   id are both present (`…lockupMetadataViewModel.metadata…metadataParts[0].text.content` and
+   `…decoratedAvatarViewModel.rendererContext.commandContext.onTap.innertubeCommand.browseEndpoint.browseId`).
+3. `FEhistory` **does** have date-group headers: `itemSectionRenderer.header.itemSectionHeaderRenderer.title.simpleText`,
+   measured `"Nov 18"`, `"Nov 6"`, `"Nov 4"`, `"Oct 15"`. Ship the grouped rendering.
+4. `FEsubscriptions`: 110 cards on page 1, 122 `richItemRenderer`, `UC…` ids available on each card, and a
+   `continuationItemRenderer` token is present. Import reads card `channelId`s from page 1 and stops when a
+   page repeats ids it already has.
+5. `VLLL`: 100 cards on page 1, newest first (measured), 5.7 MB.
+6. Cost, which sets Task 3's constants: `FEhistory` 11.9 MB / 11.8 s (22 MB heap while decoding),
+   `FEsubscriptions` 8.4 MB / 7.8 s, `FEwhat_to_watch` 3.1 MB / 6.8 s, `VLLL` 5.7 MB / 4.4 s. A 15 s budget
+   times out on history; an 8 MiB read cap truncates subscriptions into invalid JSON.
 
 ## Verification
 

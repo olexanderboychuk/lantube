@@ -177,18 +177,42 @@ func parseDurationText(s string) float64
 ```
 
 - [ ] **Step 1: Write failing tests**
-  - `TestWalkBrowseCards` — a fixture with two `richItemRenderer` lockups carrying `contentId`, `title.content`, `metadata.contentMetadataViewModel.metadataRows` with `"10M views"` and `"2 weeks ago"`, a `thumbnailViewModel.image.sources[0].url`, a duration badge `"12:34"`, and the channel-name path recorded in Task 1. Assert `len(items)==2`, `items[0].ID=="aqz-KE-bpKQ"`, `Views==10_000_000`, `Duration==754`, `Thumbnail` non-empty, `Channel` non-empty, `Published > 0`.
-  - `TestWalkBrowseIgnoresNonVideos` — same fixture plus a Shorts lockup, a shelf header, a mix whose `contentId` is `RD1234567890123`, and one item whose `contentId` fails `validVideoID`: none appear in `items` (Review Focus 2 covers the missing-thumbnail case here: assert an item with no thumbnail keeps `Thumbnail == ""` and is still returned).
+  - `TestWalkBrowseCards` — a `richGridRenderer` fixture with two `richItemRenderer.content.lockupViewModel`
+    cards carrying `contentType: "LOCKUP_CONTENT_TYPE_VIDEO"`, `contentId`,
+    `metadata.lockupMetadataViewModel.title.content`, metadata rows `"10M views"` / `"2 weeks ago"`,
+    `contentImage.thumbnailViewModel.image.sources[0].url` and a `"12:34"` duration badge. Assert
+    `len(items)==2`, `items[0].ID=="aqz-KE-bpKQ"`, `Views==10_000_000`, `Duration==754`, `Channel=="Channel Name"`,
+    `ChannelID=="UCQADpHK-8V8IiyspG0g708w"`, `Thumbnail` non-empty, `Published > 0`.
+  - `TestWalkBrowseAcceptsHistoryShape` — the same two cards wrapped in
+    `sectionListRenderer.contents[].itemSectionRenderer.contents[]` (no `richItemRenderer`): both are returned.
+  - `TestWalkBrowseIgnoresNonVideos` — cards plus a `shortsLockupViewModel`, a
+    `LOCKUP_CONTENT_TYPE_PLAYLIST` lockup whose `contentId` is `RD1234567890123`, an ad lockup whose
+    `metadata` holds only `feedAdMetadataViewModel`, a card whose `contentId` fails `validVideoID`, and
+    a card whose only metadata text is `"19 watching"`: none appear in `items`. A video with no
+    thumbnail source is still returned with `Thumbnail == ""`.
   - `TestWalkBrowseContinuation` — fixture with `continuationItemRenderer.continuationEndpoint.continuationCommand.token` → non-empty `continuation`.
   - `TestWalkBrowseSignInPrompt` — fixture containing `signInEndpoint` → `hasSignIn true`.
-  - `TestWalkBrowseDateGroups` — fixture shaped like Task 1's `FEhistory` capture: assert each item's `Group` carries the group header text; if Task 1 proved there is no header, assert `Group == ""` for all items instead.
+  - `TestWalkBrowseDateGroups` — a `sectionListRenderer` fixture with three `itemSectionRenderer`s whose
+    `header.itemSectionHeaderRenderer.title.simpleText` is `"Nov 18"`, `"Nov 6"`, `"Today"`: each item's
+    `Group` is its section's header text.
   - `TestAccountStateOf` — `(403, body, 0)` → `stateBlocked`; `(429, …)` → `stateBlocked`; `(200, bodyWithUnusualTraffic, 0)` → `stateBlocked`; `(200, signInBody, 0)` → `stateCookiesRejected`; `(200, cleanBody, 3)` → `stateWorking`; `(200, cleanBody, 0)` → `stateUnavailable`; malformed body → `stateUnavailable`.
   - `TestParseAgeText` — `"3 minutes ago"`, `"2 hours ago"`, `"2 weeks ago"`, `"1 day ago"`, `"Streamed 5 days ago"`, `""` → 0 for the last; others within a minute of `now - n*unit`.
   - `TestParseDurationText` — `"12:34"` → 754, `"1:02:03"` → 3723, `"LIVE"` → 0, `""` → 0.
 
 - [ ] **Step 2: Run to confirm failure** — `cd server && go test -run 'TestWalkBrowse|TestAccountStateOf|TestParse' -v`.
 
-- [ ] **Step 3: Implement** — descent with `map[string]any` helpers (`traverse(m, "a","b","c")`), no struct tree: read `contents.twoColumnBrowseResultsRenderer.tabs[].tabRenderer.content.richGridRenderer.contents[]`, accept `richItemRenderer.content.lockupViewModel` with a valid 11-char `contentId`, pull title / metadata parts / thumbnail / duration badge / channel from the paths recorded in Task 1; walk `sectionListRenderer` contents for `FEhistory` groups. Views parse the `10M`/`1.2M`/`15k` suffixes into int64. `parseAgeText` supports minute/hour/day/week/month/year and returns 0 otherwise. `accountStateOf` checks status, then a `blocked` marker list (`"unusual traffic"`, `"ExceededQuota"`, `"captcha"`, `"consent"`), then `signInEndpoint`, then item count.
+- [ ] **Step 3: Implement** — descent with `map[string]any` helpers (`traverse(m, "a","b","c")`), no struct
+  tree, using the measured paths in Global Constraints. Collect cards from both envelopes
+  (`richGridRenderer.contents[].richItemRenderer.content` and
+  `sectionListRenderer.contents[].itemSectionRenderer.contents[]`, tracking the enclosing
+  `itemSectionRenderer.header.itemSectionHeaderRenderer.title.simpleText` as the group). Keep only
+  `contentType == "LOCKUP_CONTENT_TYPE_VIDEO"` with `validVideoID(contentId)`. Text parts: split each
+  `metadataParts[].text.content` into a channel name (a part that is neither views, age nor watching),
+  `Views` (`10M`/`1.2M`/`15k`/`1,234` suffixes into int64) and `Published` from the age part; drop a card
+  whose only metadata text is `… watching` (live). `parseAgeText` supports minute/hour/day/week/month/year
+  and returns 0 otherwise; `parseDurationText` handles `H:MM:SS`. `accountStateOf` checks status, then a
+  `blocked` marker list (`"unusual traffic"`, `"ExceededQuota"`, `"captcha"`, `"consent"`), then
+  `signInEndpoint`, then item count.
 
 - [ ] **Step 4: Run to confirm pass** — same command → PASS.
 

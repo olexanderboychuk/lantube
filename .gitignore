@@ -12,3 +12,5 @@ web/public/caddy-root.crt
 
 .worktrees/
 server/testdata/live/
+
+.superpowers/
