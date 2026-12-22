@@ -9,3 +9,5 @@ web/node_modules/
 web/dist/
 tools/
 web/public/caddy-root.crt
+
+.worktrees/
