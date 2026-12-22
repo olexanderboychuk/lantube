@@ -45,6 +45,8 @@ type videoResp struct {
 	Stream     streamResp `json:"stream"`
 	Qualities  []int      `json:"qualities"`
 	HLS        string     `json:"hls,omitempty"`
+	ChannelID  string     `json:"channelId,omitempty"`
+	Subscribed bool       `json:"subscribed,omitempty"`
 }
 
 func handleVideo(store *Store) http.HandlerFunc {
@@ -91,6 +93,10 @@ func handleVideo(store *Store) http.HandlerFunc {
 		}
 		if manifest != "" {
 			resp.HLS = "/api/hls/" + id
+		}
+		if validChannelID(info.ChannelID) {
+			resp.ChannelID = info.ChannelID
+			resp.Subscribed = store.isSubscribed(info.ChannelID)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)

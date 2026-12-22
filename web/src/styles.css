@@ -77,3 +77,30 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
  background:var(--bg);color:var(--ink);padding:0 10px;font:inherit}
 dialog > button{margin-top:12px;min-height:44px;padding:0 18px;border:0;border-radius:10px;
  background:var(--acc);color:var(--on);font-weight:700}
+
+.avatar{width:44px;height:44px;flex:none;border-radius:50%;background:var(--acc);color:var(--on);
+ display:grid;place-items:center;font-weight:800;font-size:18px;text-decoration:none}
+.avatar.sm{width:28px;height:28px;font-size:14px}
+button.chip{cursor:pointer;font:inherit;color:inherit;text-decoration:none}
+button.chip.on{background:var(--acc);border-color:var(--acc);color:var(--on)}
+.chrow{display:flex;align-items:center;gap:12px;margin:14px 0 6px;flex-wrap:wrap}
+.chrow .chname{font-weight:700;color:inherit;text-decoration:none;min-width:0;flex:1}
+.chrow .chip{padding:10px 14px}
+.chhead{display:flex;align-items:center;gap:14px;margin:10px 0 16px}
+.chhead h2{flex:1;min-width:0;margin:0}
+.subs{display:flex;gap:8px;overflow-x:auto;padding:2px 0 12px;scrollbar-width:none}
+.subs a{display:flex;align-items:center;gap:8px;color:inherit;text-decoration:none;
+ white-space:nowrap;max-width:220px}
+.subs a span{overflow:hidden;text-overflow:ellipsis}
+.addform{display:flex;gap:8px;margin:6px 0 14px}
+.addform input{flex:1;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:12px;
+ background:var(--card);color:var(--ink);padding:0 14px;font:inherit}
+.addform button{min-height:44px;padding:0 18px;border:0;border-radius:12px;
+ background:var(--acc);color:var(--on);font-weight:700}
+.addform button:disabled{opacity:.55}
+.sect-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.sect-head button{cursor:pointer;font:inherit}
+.prow{display:flex;align-items:center}
+.prow a{flex:1;min-width:0}
+.prow button{min-width:44px;min-height:44px;border:0;background:none;color:var(--mut);font-size:18px}
+.mut{color:var(--mut)}

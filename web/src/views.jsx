@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import Hls from 'hls.js'
 import {
-  getJSON, fmtDur, fmtViews, saveProgress,
+  getJSON, sendJSON, fmtDur, fmtViews, fmtAgo, saveProgress,
   SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
   QUALITIES, savedQuality, setSavedQuality,
 } from './api.js'
@@ -38,6 +38,7 @@ export function VideoCard({ v, resume }) {
         <small>
           {[v.viewCount ? fmtViews(v.viewCount) + ' views' : null,
             v.duration ? fmtDur(v.duration) : null,
+            v.published ? fmtAgo(v.published) : null,
             resume > 0 ? `resume at ${fmtDur(resume)}` : null].filter(Boolean).join(' · ')}
         </small>
       </span>
@@ -123,6 +124,133 @@ export function Search() {
   )
 }
 
+function initial(s) {
+  return ((s || '?').trim().charAt(0) || '?').toUpperCase()
+}
+
+export function Library() {
+  const [subs, setSubs] = useState(null)
+  const [feed, setFeed] = useState(null)
+  const [lists, setLists] = useState(null)
+  const [err, setErr] = useState('')
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = async (refresh = false) => {
+    setErr('')
+    try {
+      const [s, f, p] = await Promise.all([
+        getJSON('/api/subscriptions'),
+        getJSON('/api/feed' + (refresh ? '?refresh=1' : '')),
+        getJSON('/api/playlists'),
+      ])
+      setSubs(s.channels)
+      setFeed(f.videos)
+      setLists(p.playlists)
+    } catch (e) { setErr(e.message) }
+  }
+  useEffect(() => { load() }, [])
+
+  const addSub = async (e) => {
+    e.preventDefault()
+    const url = input.trim()
+    if (!url || busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      await sendJSON('/api/subscriptions', 'POST', { url })
+      setInput('')
+      await load()
+    } catch (e2) { setErr(e2.message) }
+    setBusy(false)
+  }
+
+  return (
+    <>
+      <h2>Subscriptions</h2>
+      <form class="addform" onSubmit={addSub}>
+        <input value={input} onInput={e => setInput(e.target.value)}
+          placeholder="Channel link, @name or UC… id" aria-label="Channel to add" autocomplete="off" />
+        <button type="submit" disabled={busy}>{busy ? 'Adding…' : 'Add'}</button>
+      </form>
+      {err && <ErrorBox msg={err} onRetry={() => load()} />}
+      {subs === null && !err && <SkeletonList rows={2} />}
+      {subs !== null && (subs.length > 0 && (
+        <div class="subs">
+          {subs.map(s => (
+            <a class="chip sub" key={s.id} href={`#/channel/${s.id}`}>
+              <span class="avatar sm" aria-hidden="true">{initial(s.title)}</span>
+              {s.title || s.id}
+            </a>
+          ))}
+        </div>
+      ))}
+
+      <div class="sect-head">
+        <h2>Feed</h2>
+        <button class="chip" onClick={() => load(true)}>Refresh</button>
+      </div>
+      {feed !== null && (feed.length
+        ? feed.map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)
+        : <p class="empty">Your feed is empty. Add a channel above.</p>)}
+
+      <h2>Playlists</h2>
+      {lists !== null && lists.map(p => (
+        <section key={p.id}>
+          <h3>{p.name} <small class="mut">{p.items.length}</small></h3>
+          {p.items.length ? p.items.map(v => (
+            <div class="prow" key={v.id}>
+              <VideoCard v={v} />
+              <button aria-label={`Remove ${v.title} from ${p.name}`}
+                onClick={async () => {
+                  try {
+                    await sendJSON(`/api/playlists/${p.id}/${v.id}`, 'DELETE')
+                    await load()
+                  } catch (e) { setErr(e.message) }
+                }}>✕</button>
+            </div>
+          )) : <p class="empty">Save videos from the watch page and they land in Watch later.</p>}
+        </section>
+      ))}
+    </>
+  )
+}
+
+export function ChannelPage({ id }) {
+  const [ch, setCh] = useState(null)
+  const [err, setErr] = useState('')
+  const load = async () => {
+    setErr('')
+    setCh(null)
+    try { setCh(await getJSON('/api/channels/' + id)) } catch (e) { setErr(e.message) }
+  }
+  useEffect(load, [id])
+  const toggle = async () => {
+    try {
+      if (ch.subscribed) await sendJSON('/api/subscriptions/' + id, 'DELETE')
+      else await sendJSON('/api/subscriptions', 'POST', { url: id })
+      setCh({ ...ch, subscribed: !ch.subscribed })
+    } catch (e) { setErr(e.message) }
+  }
+  if (err) return <ErrorBox msg={err} onRetry={load} />
+  if (!ch) return <SkeletonList rows={4} />
+  return (
+    <>
+      <div class="chhead">
+        <span class="avatar" aria-hidden="true">{initial(ch.title)}</span>
+        <h2>{ch.title}</h2>
+        <button class={ch.subscribed ? 'chip on' : 'chip'} onClick={toggle}
+          aria-pressed={ch.subscribed}>
+          {ch.subscribed ? 'Subscribed' : 'Subscribe'}
+        </button>
+      </div>
+      {ch.videos.length
+        ? ch.videos.map(v => <VideoCard key={v.id} v={{ ...v, channel: ch.title }} />)
+        : <p class="empty">No recent videos on this channel.</p>}
+    </>
+  )
+}
+
 // Pick the level closest to (below) the requested quality; hls.js switches
 // levels inside one manifest without touching play state or position.
 function applyLevel(hls, quality) {
@@ -152,6 +280,7 @@ export function Watch({ id }) {
   const [quality, setQuality] = useState(savedQuality())
   const [quals, setQuals] = useState([360])
   const [hlsFailed, setHlsFailed] = useState(false)
+  const [saves, setSaves] = useState(null) // videoId -> {pid, name} across playlists
   const videoRef = useRef(null)
   const lastSaved = useRef(0)
   const resumed = useRef(false)
@@ -187,6 +316,16 @@ export function Watch({ id }) {
     setBusy(false)
   }
   useEffect(load, [id, quality])
+
+  useEffect(() => {
+    getJSON('/api/playlists')
+      .then(p => {
+        const m = {}
+        for (const pl of p.playlists) for (const it of pl.items) if (!(it.id in m)) m[it.id] = { pid: pl.id, name: pl.name }
+        setSaves(m)
+      })
+      .catch(() => setSaves({}))
+  }, [id])
 
   useEffect(() => {
     const sync = () => setSb(sbSettings())
@@ -334,6 +473,29 @@ export function Watch({ id }) {
     setToast(null)
   }
 
+  const saved = saves && video && saves[video.id]
+  const toggleSub = async () => {
+    try {
+      if (video.subscribed) await sendJSON('/api/subscriptions/' + video.channelId, 'DELETE')
+      else await sendJSON('/api/subscriptions', 'POST', { url: video.channelId })
+      setVideo({ ...video, subscribed: !video.subscribed })
+    } catch (e) { setToast({ text: 'Could not update subscription' }) }
+  }
+  const toggleSave = async () => {
+    try {
+      if (saved) {
+        await sendJSON(`/api/playlists/${saved.pid}/${video.id}`, 'DELETE')
+        setSaves(s => { const m = { ...s }; delete m[video.id]; return m })
+      } else {
+        const j = await sendJSON('/api/playlists', 'POST', {
+          video_id: video.id, title: video.title, thumbnail: video.thumbnail,
+          channel: video.channel, duration: video.duration,
+        })
+        setSaves(s => ({ ...s, [video.id]: { pid: j.playlist, name: 'Watch later' } }))
+      }
+    } catch (e) { setToast({ text: 'Could not save video' }) }
+  }
+
   const qrow = (
     <div class="qrow" role="group" aria-label="Quality">
       {QUALITIES.map(q => quals.includes(q) ? (
@@ -391,6 +553,23 @@ export function Watch({ id }) {
         {video.stream.height}p {video.stream.ext} ·{' '}
         {video.stream.size ? `${(video.stream.size / 1048576).toFixed(1)} MB` : 'streaming'}
       </small></p>
+      {video.channel && (
+        <div class="chrow">
+          {video.channelId
+            ? <a class="avatar" href={`#/channel/${video.channelId}`} aria-label={`Open channel ${video.channel}`}>{initial(video.channel)}</a>
+            : <span class="avatar" aria-hidden="true">{initial(video.channel)}</span>}
+          {video.channelId
+            ? <a class="chname" href={`#/channel/${video.channelId}`}>{video.channel}</a>
+            : <span class="chname">{video.channel}</span>}
+          <button class={saved ? 'chip on' : 'chip'} onClick={toggleSave}>{saved ? 'Saved' : 'Save'}</button>
+          {video.channelId && (
+            <button class={video.subscribed ? 'chip on' : 'chip'} onClick={toggleSub}
+              aria-pressed={video.subscribed}>
+              {video.subscribed ? 'Subscribed' : 'Subscribe'}
+            </button>
+          )}
+        </div>
+      )}
       {segs.length > 0 && (
         <p class="meta-line">
           <button class="sb-chip" onClick={() => document.dispatchEvent(new Event('open-settings'))}>

@@ -5,11 +5,31 @@ export async function getJSON(url) {
   return j
 }
 
+export async function sendJSON(url, method, body) {
+  const r = await fetch(url, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(j.error || `request failed (${r.status})`)
+  return j
+}
+
 export function fmtDur(s) {
   s = Math.max(0, Math.round(s || 0))
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
           : `${m}:${String(sec).padStart(2, '0')}`
+}
+
+export function fmtAgo(ts) {
+  const d = Date.now() / 1000 - ts
+  if (d < 0) return 'just now'
+  if (d < 3600) return `${Math.max(1, Math.round(d / 60))} min ago`
+  if (d < 86400) return `${Math.round(d / 3600)} h ago`
+  if (d < 7 * 86400) return `${Math.round(d / 86400)} days ago`
+  return new Date(ts * 1000).toLocaleDateString()
 }
 
 export function fmtViews(n) {

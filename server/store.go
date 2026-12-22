@@ -68,6 +68,50 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS channels(
+		channel_id TEXT PRIMARY KEY,
+		title TEXT NOT NULL DEFAULT '',
+		refreshed_at INTEGER NOT NULL DEFAULT 0)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS subscriptions(
+		channel_id TEXT PRIMARY KEY,
+		added_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS channel_videos(
+		channel_id TEXT NOT NULL,
+		video_id TEXT NOT NULL,
+		title TEXT NOT NULL DEFAULT '',
+		thumbnail TEXT NOT NULL DEFAULT '',
+		views INTEGER NOT NULL DEFAULT 0,
+		published INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY(channel_id, video_id))`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS playlists(
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		created_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS playlist_items(
+		playlist_id INTEGER NOT NULL,
+		video_id TEXT NOT NULL,
+		title TEXT NOT NULL DEFAULT '',
+		thumbnail TEXT NOT NULL DEFAULT '',
+		channel TEXT NOT NULL DEFAULT '',
+		duration REAL NOT NULL DEFAULT 0,
+		position INTEGER NOT NULL,
+		added_at INTEGER NOT NULL,
+		PRIMARY KEY(playlist_id, video_id))`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -265,4 +309,223 @@ func (s *Store) cachedSearch(q string, ttl time.Duration) ([]searchEntry, bool) 
 		return nil, false
 	}
 	return out, true
+}
+
+type subEntry struct {
+	ChannelID   string `json:"id"`
+	Title       string `json:"title"`
+	Videos      int    `json:"videos"`
+	RefreshedAt int64  `json:"refreshedAt"`
+}
+
+type channelVideo struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Thumbnail string `json:"thumbnail"`
+	Views     int64  `json:"viewCount"`
+	Published int64  `json:"published"`
+}
+
+func (s *Store) upsertChannel(id, title string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO channels(channel_id, title, refreshed_at) VALUES(?,?,?)
+		ON CONFLICT(channel_id) DO UPDATE SET
+			title=COALESCE(NULLIF(excluded.title,''), channels.title),
+			refreshed_at=excluded.refreshed_at`, id, title, at.Unix())
+	return err
+}
+
+func (s *Store) channelRow(id string) (title string, refreshedAt int64, ok bool) {
+	err := s.db.QueryRow(`SELECT title, refreshed_at FROM channels WHERE channel_id=?`, id).Scan(&title, &refreshedAt)
+	return title, refreshedAt, err == nil
+}
+
+func (s *Store) subscribe(id string, at time.Time) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO subscriptions(channel_id, added_at) VALUES(?,?)`, id, at.Unix())
+	return err
+}
+
+func (s *Store) unsubscribe(id string) error {
+	if _, err := s.db.Exec(`DELETE FROM subscriptions WHERE channel_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM channel_videos WHERE channel_id=?`, id)
+	return err
+}
+
+func (s *Store) isSubscribed(id string) bool {
+	var n int
+	err := s.db.QueryRow(`SELECT 1 FROM subscriptions WHERE channel_id=?`, id).Scan(&n)
+	return err == nil
+}
+
+func (s *Store) listSubs() []subEntry {
+	rows, err := s.db.Query(`SELECT s.channel_id, COALESCE(c.title,''), COALESCE(c.refreshed_at,0),
+		(SELECT COUNT(*) FROM channel_videos v WHERE v.channel_id=s.channel_id)
+		FROM subscriptions s LEFT JOIN channels c ON c.channel_id=s.channel_id ORDER BY s.added_at`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []subEntry
+	for rows.Next() {
+		var e subEntry
+		if rows.Scan(&e.ChannelID, &e.Title, &e.RefreshedAt, &e.Videos) != nil {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// staleSubs lists subscribed channels whose RSS cache is older than maxAge.
+func (s *Store) staleSubs(maxAge time.Duration, now time.Time) []string {
+	rows, err := s.db.Query(`SELECT s.channel_id FROM subscriptions s LEFT JOIN channels c ON c.channel_id=s.channel_id
+		WHERE COALESCE(c.refreshed_at,0) < ?`, now.Add(-maxAge).Unix())
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (s *Store) replaceChannelVideos(channelID string, vs []channelVideo, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM channel_videos WHERE channel_id=?`, channelID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	for _, v := range vs {
+		if _, err := tx.Exec(`INSERT INTO channel_videos(channel_id, video_id, title, thumbnail, views, published) VALUES(?,?,?,?,?,?)`,
+			channelID, v.ID, v.Title, v.Thumbnail, v.Views, v.Published); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func scanChannelVideos(rows *sql.Rows) []channelVideo {
+	defer rows.Close()
+	var out []channelVideo
+	for rows.Next() {
+		var v channelVideo
+		if rows.Scan(&v.ID, &v.Title, &v.Thumbnail, &v.Views, &v.Published) != nil {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func (s *Store) channelVideoList(channelID string, limit int) []channelVideo {
+	rows, err := s.db.Query(`SELECT video_id, title, thumbnail, views, published FROM channel_videos
+		WHERE channel_id=? ORDER BY published DESC LIMIT ?`, channelID, limit)
+	if err != nil {
+		return nil
+	}
+	return scanChannelVideos(rows)
+}
+
+type feedEntry struct {
+	channelVideo
+	Channel string `json:"channel"`
+}
+
+func (s *Store) feed(limit int) []feedEntry {
+	rows, err := s.db.Query(`SELECT v.video_id, v.title, v.thumbnail, v.views, v.published, COALESCE(c.title,'')
+		FROM channel_videos v JOIN subscriptions s ON s.channel_id=v.channel_id
+		LEFT JOIN channels c ON c.channel_id=v.channel_id ORDER BY v.published DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []feedEntry
+	for rows.Next() {
+		var e feedEntry
+		if rows.Scan(&e.ID, &e.Title, &e.Thumbnail, &e.Views, &e.Published, &e.Channel) != nil {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+type playlistItem struct {
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	Thumbnail string  `json:"thumbnail"`
+	Channel   string  `json:"channel"`
+	Duration  float64 `json:"duration"`
+	Position  int     `json:"position"`
+}
+
+type playlistEntry struct {
+	ID    int64          `json:"id"`
+	Name  string         `json:"name"`
+	Items []playlistItem `json:"items"`
+}
+
+func (s *Store) ensurePlaylist(name string, at time.Time) (int64, error) {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO playlists(name, created_at) VALUES(?,?)`, name, at.Unix())
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = s.db.QueryRow(`SELECT id FROM playlists WHERE name=?`, name).Scan(&id)
+	return id, err
+}
+
+func (s *Store) listPlaylists() []playlistEntry {
+	rows, err := s.db.Query(`SELECT id, name FROM playlists ORDER BY created_at`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []playlistEntry
+	for rows.Next() {
+		var p playlistEntry
+		if rows.Scan(&p.ID, &p.Name) != nil {
+			continue
+		}
+		out = append(out, p)
+	}
+	for i := range out {
+		irows, err := s.db.Query(`SELECT video_id, title, thumbnail, channel, duration, position FROM playlist_items
+			WHERE playlist_id=? ORDER BY position`, out[i].ID)
+		if err != nil {
+			continue
+		}
+		for irows.Next() {
+			var it playlistItem
+			if irows.Scan(&it.ID, &it.Title, &it.Thumbnail, &it.Channel, &it.Duration, &it.Position) != nil {
+				continue
+			}
+			out[i].Items = append(out[i].Items, it)
+		}
+		irows.Close()
+	}
+	return out
+}
+
+func (s *Store) addToPlaylist(playlistID int64, it playlistItem, at time.Time) error {
+	var pos int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(position),0)+1 FROM playlist_items WHERE playlist_id=?`, playlistID).Scan(&pos)
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO playlist_items(playlist_id, video_id, title, thumbnail, channel, duration, position, added_at)
+		VALUES(?,?,?,?,?,?,?,?)`, playlistID, it.ID, it.Title, it.Thumbnail, it.Channel, it.Duration, pos, at.Unix())
+	return err
+}
+
+func (s *Store) removeFromPlaylist(playlistID int64, videoID string) error {
+	_, err := s.db.Exec(`DELETE FROM playlist_items WHERE playlist_id=? AND video_id=?`, playlistID, videoID)
+	return err
 }

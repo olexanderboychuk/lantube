@@ -1,0 +1,225 @@
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const feedTTL = 30 * time.Minute
+const watchLaterName = "Watch later"
+
+// handleSubs: GET list, POST add (url/@handle/UC id), DELETE remove.
+func handleSubs(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			subs := store.listSubs()
+			if subs == nil {
+				subs = []subEntry{}
+			}
+			writeJSON(w, map[string]any{"channels": subs})
+		case http.MethodPost:
+			r.Body = http.MaxBytesReader(w, r.Body, 2048)
+			var body struct {
+				URL string `json:"url"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				httpErr(w, http.StatusBadRequest, "expected {url}")
+				return
+			}
+			target, err := parseChannelInput(body.URL)
+			if err != nil {
+				httpErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			id, title := target.id, ""
+			if id == "" {
+				var err error
+				id, title, err = resolveChannel(target.url)
+				if err != nil {
+					log.Printf("channel resolve %q: %v", target.url, err)
+					httpErr(w, http.StatusBadGateway, "could not resolve that channel; try a /channel/… link or UC… id")
+					return
+				}
+			}
+			if err := store.upsertChannel(id, title, time.Now()); err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			if err := store.subscribe(id, time.Now()); err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			if terr, _, ok := store.channelRow(id); !ok || terr == "" {
+				if err := refreshChannel(store, id); err != nil {
+					log.Printf("channel refresh %s: %v", id, err)
+				}
+			}
+			name, _, _ := store.channelRow(id)
+			writeJSON(w, map[string]any{"channel": map[string]any{"id": id, "title": name}})
+		case http.MethodDelete:
+			id := r.PathValue("id")
+			if !validChannelID(id) {
+				httpErr(w, http.StatusBadRequest, "invalid channel id")
+				return
+			}
+			if err := store.unsubscribe(id); err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
+		default:
+			httpErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+	}
+}
+
+// handleChannel: channel page — cached videos, refreshed when stale (>30 min).
+func handleChannel(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if !validChannelID(id) {
+			httpErr(w, http.StatusBadRequest, "invalid channel id")
+			return
+		}
+		title, refreshedAt, known := store.channelRow(id)
+		if !known || time.Since(time.Unix(refreshedAt, 0)) > feedTTL {
+			if err := refreshChannel(store, id); err != nil {
+				log.Printf("channel refresh %s: %v", id, err)
+				if !known {
+					httpErr(w, http.StatusBadGateway, "could not load that channel; try Retry")
+					return
+				}
+			}
+			title, _, known = store.channelRow(id)
+		}
+		videos := store.channelVideoList(id, 30)
+		if videos == nil {
+			videos = []channelVideo{}
+		}
+		if title == "" {
+			title = id
+		}
+		writeJSON(w, map[string]any{
+			"id": id, "title": title, "videos": videos,
+			"subscribed": store.isSubscribed(id),
+		})
+	}
+}
+
+// handleFeed: merged subscription feed; ?refresh=1 refreshes up to 6 stale channels.
+func handleFeed(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("refresh") == "1" {
+			stale := store.staleSubs(feedTTL, time.Now())
+			for i, id := range stale {
+				if i >= 6 {
+					break // one request must not fan out to the whole subscription list
+				}
+				if err := refreshChannel(store, id); err != nil {
+					log.Printf("feed refresh %s: %v", id, err)
+				}
+			}
+		}
+		videos := store.feed(60)
+		if videos == nil {
+			videos = []feedEntry{}
+		}
+		writeJSON(w, map[string]any{"videos": videos, "refreshedAt": time.Now().Unix()})
+	}
+}
+
+// handlePlaylists: GET all lists, POST save {video_id, title…}, DELETE /{playlistID}/{videoID}.
+func handlePlaylists(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			if _, err := store.ensurePlaylist(watchLaterName, time.Now()); err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			playlists := store.listPlaylists()
+			if playlists == nil {
+				playlists = []playlistEntry{}
+			}
+			writeJSON(w, map[string]any{"playlists": playlists})
+		case http.MethodPost:
+			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			var body struct {
+				VideoID   string  `json:"video_id"`
+				Name      string  `json:"name"`
+				Title     string  `json:"title"`
+				Thumbnail string  `json:"thumbnail"`
+				Channel   string  `json:"channel"`
+				Duration  float64 `json:"duration"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || !validVideoID(body.VideoID) {
+				httpErr(w, http.StatusBadRequest, "invalid video id")
+				return
+			}
+			name := strings.TrimSpace(body.Name)
+			if name == "" {
+				name = watchLaterName
+			}
+			if len(name) > 60 {
+				name = name[:60]
+			}
+			pid, err := store.ensurePlaylist(name, time.Now())
+			if err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			it := playlistItem{
+				ID:    body.VideoID,
+				Title: clampStr(body.Title, 200), Thumbnail: clampURL(body.Thumbnail),
+				Channel: clampStr(body.Channel, 100), Duration: body.Duration,
+			}
+			if it.Title == "" {
+				it.Title = body.VideoID
+			}
+			if err := store.addToPlaylist(pid, it, time.Now()); err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "playlist": pid})
+		case http.MethodDelete:
+			pid, err := strconv.ParseInt(r.PathValue("pid"), 10, 64)
+			if err != nil || !validVideoID(r.PathValue("videoID")) {
+				httpErr(w, http.StatusBadRequest, "invalid playlist or video id")
+				return
+			}
+			if err := store.removeFromPlaylist(pid, r.PathValue("videoID")); err != nil {
+				httpErr(w, 500, "store error")
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
+		default:
+			httpErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+	}
+}
+
+func clampStr(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > max {
+		return s[:max]
+	}
+	return s
+}
+
+func clampURL(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "https://") || len(s) > 512 {
+		return ""
+	}
+	return s
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}

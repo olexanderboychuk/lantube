@@ -1,8 +1,8 @@
 # LanTube
 
-Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + ffmpeg + SQLite; Preact PWA comes in later steps.
+Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + ffmpeg + SQLite + Preact frontend (PWA install comes with the last step).
 
-Status: **step 3** — step 2's frontend + SponsorBlock (green/amber segment marks, auto-skip + Undo, ask button, per-category skip/ask/off settings) + local history with resume ("Continue watching" on home, auto-seek with "Start over"). Playback core unchanged: first play downloads the best H.264 ≤360p + AAC pair, yt-dlp merges them losslessly (`-c copy`, never transcoding) into `data/videos/{id}.mp4`, cached on disk (LRU-capped), served with native Range support — iPhone and Android both play it without any player library.
+Status: **step 5** — subscriptions feed, channel pages and Watch later (new Library tab; Subscribe/Save buttons on the watch page), on top of step 4's HLS streaming (playback starts after a ~1-2 MB init+first-segment fetch, no full download) and step 3's SponsorBlock + history/resume. 360p keeps the old whole-file mode; HD tiers stream as HLS via the `/api/gp/` proxy.
 
 ## Requirements
 
@@ -61,6 +61,10 @@ Search: `curl -s 'http://localhost:8060/api/search?q=despacito' | jq '.results |
 | `GET /api/hls/{id}?quality=` | rewritten HLS master (variant cap, iPhone-safe codecs) — streaming without a full download |
 | `GET /api/gp/{token}` | proxy for the manifest's child playlists and segments; YouTube URLs never reach the client |
 | `GET, PUT /api/history` | watch progress: continue-watching list / save position |
+| `GET, POST /api/subscriptions`, `DELETE /api/subscriptions/{channelId}` | subscribed channels; POST accepts a UC id, `@handle`, or channel URL |
+| `GET /api/feed?fresh=1` | merged recent videos of all subscriptions (30 min cache per channel; `fresh=1` forces refresh) |
+| `GET /api/channels/{channelId}` | channel title, subscribed state, up to 30 recent videos |
+| `GET, POST /api/playlists`, `DELETE /api/playlists/{id}/{videoId}` | saved videos; POST creates the default "Watch later" list (id 1) on first save |
 | `GET /` | Preact app (`web/dist`, built with Vite) |
 
 ## Deploy target later (MacBook Pro 2017, Ventura Intel)

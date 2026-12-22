@@ -120,3 +120,20 @@
   unmount the player (busy flag) and no longer re-trigger the resume seek.
 - HLS mode never downloads a file: `video.stream.size` shows "streaming"; the whole-file
   tiers remain the fallback and are unchanged.
+
+## Step 5 — subscriptions, feed, channels, Watch later
+- Channel identity: only the canonical `UC…` id is stored (`videos.channel_id` normalized on
+  extraction; `channel_handle` kept as display fallback). Subscribe from the watch page works
+  only for videos extracted since this change — older cache rows have no channelId until their
+  meta cache is refreshed.
+- Feed: RSS `https://www.youtube.com/feed/videos.xml?channel_id=…` (no key, no scraping),
+  30 min cache per channel, hard cap 100 entries, 15 s fetch timeout. `Refresh` = `?fresh=1`.
+- Add-channel input: UC id, `@handle` (≤50 chars, no shell metachars) or a channel/watch URL.
+  Handles/URLs resolve through yt-dlp (`--flat-playlist --print "%(channel_id)s"`, arg vector,
+  never a shell; 30 s cap). Live: @Veritasium → UCHnyfMqiRRG1u-2MsSQLbXA in ~1 s.
+- Playlists: one default list "Watch later" (id 1). Save on watch = POST /api/playlists
+  (creates the list on first use and returns `{ok, playlist}`; the frontend keeps that pid so
+  unsave targets the right list). Custom named lists are server-capable but UI-deferred.
+  Re-saving while the first POST is in flight is fine: pid 0 holder just deletes 0 rows.
+- Known: `DELETE /api/playlists/{id}/{vid}` returns ok even when nothing was removed; harmless.
+- Known: feed videos aren't deduped against search results by design (they are separate lists).
