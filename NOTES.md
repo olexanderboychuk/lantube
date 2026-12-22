@@ -86,3 +86,15 @@
 - Auto-skip only triggers while time actually passes through a segment (playing or landing
   inside it); scrubbing in one drag straight past a segment will not skip — by design, same
   as YouTube.
+- Quality tiers (step 4, files-per-quality instead of the doc's Shaka plan): 360p keeps
+  `videos.file_path` (`id.mp4`); 720p/1080p live in `video_files` (`id.720.mp4`). No HTTP
+  remuxing, no DASH player — merged H.264 mp4 plays on iPhone and Android unchanged.
+  720 = avc1-only; 1080 = avc1 preferred, av01 fallback (iOS 16+), VP9 never (iPhone cannot
+  play it). Chips on the watch page; last choice persisted in localStorage.
+- Chips are derived from the extraction's format ladder (availableQualities). Videos cached
+  before this feature advertise all tiers until one HD tap refreshes the stored meta.
+- A request above the video's ceiling (confirmed live: S73Nzksy6rU tops out at 360p) is
+  handled by yt-dlp's own fallback: the redundant download is discarded, no phantom HD row
+  is stored, and the meta update hides the tier the video cannot serve.
+- streamFormat describes the tier actually served (ladder lookup by height, m4a audio);
+  rows without a ladder fall back to the extraction's requested_formats.

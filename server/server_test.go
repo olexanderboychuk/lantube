@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,13 +34,17 @@ func setupFake(t *testing.T, payload []byte, ferr error, wantID string) *int {
 	videosDir = t.TempDir()
 	cacheMaxBytes = 1500 << 20
 	calls := 0
-	downloadFn = func(id string) (ytInfo, string, error) {
+	downloadFn = func(id string, quality int) (ytInfo, string, error) {
 		calls++
 		if ferr != nil {
 			return ytInfo{}, "", ferr
 		}
 		id = wantID
-		path := filepath.Join(videosDir, id+".mp4")
+		suffix := ""
+		if quality != 360 {
+			suffix = "." + strconv.Itoa(quality)
+		}
+		path := filepath.Join(videosDir, id+suffix+".mp4")
 		if err := os.WriteFile(path, payload, 0o644); err != nil {
 			t.Error(err)
 		}
@@ -191,7 +196,7 @@ func TestLRUEvictionAndRefetch(t *testing.T) {
 	videosDir = t.TempDir()
 	payload := bytes.Repeat([]byte("X"), 1000)
 	calls := 0
-	downloadFn = func(id string) (ytInfo, string, error) {
+	downloadFn = func(id string, quality int) (ytInfo, string, error) {
 		calls++
 		path := filepath.Join(videosDir, id+".mp4")
 		if err := os.WriteFile(path, payload, 0o644); err != nil {

@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,20 +51,85 @@ type ytInfo struct {
 	Vcodec           string     `json:"vcodec"`
 	Acodec           string     `json:"acodec"`
 	RequestedFormats []ytFormat `json:"requested_formats"`
+	Formats          []ytFormat `json:"formats"` // the full ladder, for availableQualities
 }
 
-// streamFormat describes the muxed video actually on disk: the video entry of the
-// requested pair plus the audio entry's codec (or the single combined format's fields).
-func (i *ytInfo) streamFormat() ytFormat {
+// formatExpr picks the yt-dlp selector for a quality tier. 720 stays H.264 (plays
+// on every phone); 1080 prefers H.264, falls back to AV1 (iOS 16+/Android; VP9 is
+// excluded because iPhone cannot play it in any container).
+func formatExpr(quality int) string {
+	switch quality {
+	case 720:
+		return "bv*[vcodec^=avc1][ext=mp4][height<=720]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1][height<=720]"
+	case 1080:
+		return "bv*[vcodec^=avc1][ext=mp4][height<=1080]+ba[ext=m4a]/bv*[vcodec^=av01][height<=1080]+ba[ext=m4a]/b[ext=mp4][vcodec^=avc1][height<=1080]"
+	default:
+		return "bv*[ext=mp4][vcodec^=avc1][height<=360]+ba[ext=m4a]/b[ext=mp4]/b"
+	}
+}
+
+// availableQualities lists tiers this video can plausibly serve (mirrors formatExpr).
+// Videos cached before Formats existed advertise all tiers; the fetch itself decides.
+func availableQualities(info ytInfo) []int {
+	if len(info.Formats) == 0 {
+		return []int{360, 720, 1080}
+	}
+	hasM4A, h720, h1080 := false, false, false
+	for _, f := range info.Formats {
+		if f.Ext == "m4a" && strings.HasPrefix(f.Acodec, "mp4a") {
+			hasM4A = true
+		}
+		if f.Height >= 720 && strings.HasPrefix(f.Vcodec, "avc1") && f.Ext == "mp4" {
+			h720 = true
+		}
+		if f.Height >= 1080 && (strings.HasPrefix(f.Vcodec, "avc1") && f.Ext == "mp4" || strings.HasPrefix(f.Vcodec, "av01")) {
+			h1080 = true
+		}
+	}
+	out := []int{360}
+	if h720 && hasM4A {
+		out = append(out, 720)
+	}
+	if h1080 && hasM4A {
+		out = append(out, 1080)
+	}
+	return out
+}
+
+// streamFormat describes the muxed file served for a quality tier: the ladder's
+// video entry for that height (H.264 preferred, AV1 fallback) plus its m4a audio.
+// Rows cached without the ladder fall back to the extraction's own fields.
+func (i *ytInfo) streamFormat(quality int) ytFormat {
 	out := ytFormat{FormatID: i.FormatID, Ext: i.Ext, Height: i.Height, Width: i.Width, Vcodec: i.Vcodec, Acodec: i.Acodec}
 	var video, audio *ytFormat
-	for k := range i.RequestedFormats {
-		f := &i.RequestedFormats[k]
-		if video == nil && f.Vcodec != "" && f.Vcodec != "none" {
+	for k := range i.Formats {
+		f := &i.Formats[k]
+		if video == nil && f.Height == quality && strings.HasPrefix(f.Vcodec, "avc1") {
 			video = f
 		}
-		if audio == nil && f.Acodec != "" && f.Acodec != "none" {
+		if audio == nil && strings.HasPrefix(f.Acodec, "mp4a") {
 			audio = f
+		}
+	}
+	if video == nil {
+		for k := range i.Formats {
+			f := &i.Formats[k]
+			if f.Height == quality && f.Vcodec != "" && f.Vcodec != "none" {
+				video = f
+				break
+			}
+		}
+	}
+	if video == nil && audio == nil {
+		// rows cached before the ladder existed: describe from the extraction itself
+		for k := range i.RequestedFormats {
+			f := &i.RequestedFormats[k]
+			if video == nil && f.Vcodec != "" && f.Vcodec != "none" {
+				video = f
+			}
+			if audio == nil && f.Acodec != "" && f.Acodec != "none" {
+				audio = f
+			}
 		}
 	}
 	if video != nil {
@@ -77,18 +144,22 @@ func (i *ytInfo) streamFormat() ytFormat {
 	return out
 }
 
-// ytFetch downloads the best H.264<=360p + AAC pair, lossless-merged by yt-dlp (needs ffmpeg).
-// Web client no longer serves combined a+v streams (see NOTES.md). Must only get a validated ID.
-func ytFetch(id string) (ytInfo, string, error) {
+// ytFetch downloads the requested quality tier, lossless-merged by yt-dlp (needs ffmpeg).
+// Must only get a validated ID.
+func ytFetch(id string, quality int) (ytInfo, string, error) {
 	var info ytInfo
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	qSuffix := ""
+	if quality != 360 {
+		qSuffix = "." + strconv.Itoa(quality)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "yt-dlp",
 		"--no-playlist", "--no-warnings",
-		"-f", "bv*[ext=mp4][vcodec^=avc1][height<=360]+ba[ext=m4a]/b[ext=mp4]/b",
+		"-f", formatExpr(quality),
 		"--merge-output-format", "mp4",
 		"--write-info-json",
-		"-o", "%(id)s.%(ext)s",
+		"-o", "%(id)s"+qSuffix+".%(ext)s",
 		"https://www.youtube.com/watch?v="+id,
 	)
 	cmd.Dir = videosDir
@@ -107,7 +178,7 @@ func ytFetch(id string) (ytInfo, string, error) {
 	}
 	cleanupPartials(id)
 	_ = out
-	infoPath := filepath.Join(videosDir, id+".info.json")
+	infoPath := filepath.Join(videosDir, id+qSuffix+".info.json")
 	defer os.Remove(infoPath)
 	meta, err := os.ReadFile(infoPath)
 	if err != nil {
@@ -119,37 +190,59 @@ func ytFetch(id string) (ytInfo, string, error) {
 	if info.ID == "" {
 		info.ID = id
 	}
-	filePath := filepath.Join(videosDir, id+".mp4")
+	filePath := filepath.Join(videosDir, id+qSuffix+".mp4")
 	if fi, err := os.Stat(filePath); err != nil || fi.Size() == 0 {
 		return info, "", fmt.Errorf("yt-dlp produced no media file")
 	}
 	return info, filePath, nil
 }
 
-// cleanupPartials removes leftover per-format fragments (ID.fNNN.*) from failed runs.
+var fragmentReCache = map[string]*regexp.Regexp{}
+
+// cleanupPartials removes leftover per-format fragments (ID.fNNN.* and ID.720.fNNN.*)
+// from failed runs.
 func cleanupPartials(id string) {
+	re := fragmentReCache[id]
+	if re == nil {
+		re = regexp.MustCompile(`^` + regexp.QuoteMeta(id) + `(\.\d+)?\.f\d+\.`)
+		fragmentReCache[id] = re
+	}
 	entries, err := os.ReadDir(videosDir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), id+".f") {
+		if !e.IsDir() && re.MatchString(e.Name()) {
 			os.Remove(filepath.Join(videosDir, e.Name()))
 		}
 	}
 }
 
-// ensureVideo returns (info, filePath); downloads once (double-checked under the mutex) when the file is absent.
-func ensureVideo(store *Store, id string) (ytInfo, string, error) {
-	if info, path, ok := store.cachedVideo(id); ok && fileExists(path) {
-		return info, path, nil
+// ensureVideo returns (info, filePath) for a quality tier; downloads once
+// (double-checked under the mutex) when that tier's file is absent. 360p files live
+// in videos.file_path; HD tiers in video_files.
+func ensureVideo(store *Store, id string, quality int) (ytInfo, string, error) {
+	if quality == 360 {
+		if info, path, ok := store.cachedVideo(id); ok && fileExists(path) {
+			return info, path, nil
+		}
+	} else if path, ok := store.cachedFile(id, quality); ok && fileExists(path) {
+		if info, ok := store.videoMeta(id); ok {
+			return info, path, nil
+		}
 	}
 	ytdlpMu.Lock()
 	defer ytdlpMu.Unlock()
-	if info, path, ok := store.cachedVideo(id); ok && fileExists(path) {
-		return info, path, nil
+	if quality == 360 {
+		if info, path, ok := store.cachedVideo(id); ok && fileExists(path) {
+			return info, path, nil
+		}
+	} else if path, ok := store.cachedFile(id, quality); ok && fileExists(path) {
+		if info, ok := store.videoMeta(id); ok {
+			return info, path, nil
+		}
 	}
-	info, path, err := downloadFn(id)
+	info, path, err := downloadFn(id, quality)
 	if err != nil {
 		return info, "", err
 	}
@@ -160,11 +253,47 @@ func ensureVideo(store *Store, id string) (ytInfo, string, error) {
 	if err != nil {
 		return info, path, err
 	}
-	if err := store.putVideo(id, meta, path); err != nil {
-		return info, path, err
+	if quality == 360 {
+		if err := store.putVideo(id, meta, path); err != nil {
+			return info, path, err
+		}
+	} else if !qualityOffered(availableQualities(info), quality) {
+		// The ladder tops out below the request (yt-dlp fell back to the best tier).
+		// No "HD" row is recorded; the fresh meta stops the UI advertising that tier.
+		_, cached360, had := store.cachedVideo(id)
+		if had && fileExists(cached360) && cached360 != path {
+			os.Remove(path) // redundant fallback download; keep the existing 360 file
+			path = cached360
+		} else if had && cached360 != "" && cached360 != path {
+			os.Remove(cached360) // adopt the fresh download as the 360 file
+		}
+		if err := store.putVideo(id, meta, path); err != nil {
+			return info, path, err
+		}
+	} else {
+		if _, ok := store.videoMeta(id); !ok {
+			// metadata anchor row so quality switches never re-fetch metadata
+			if err := store.putVideo(id, meta, ""); err != nil {
+				return info, path, err
+			}
+		} else if err := store.updateMeta(id, meta); err != nil {
+			return info, path, err
+		}
+		if err := store.putFile(id, quality, path); err != nil {
+			return info, path, err
+		}
 	}
 	evictLRU()
 	return info, path, nil
+}
+
+func qualityOffered(qualities []int, q int) bool {
+	for _, v := range qualities {
+		if v == q {
+			return true
+		}
+	}
+	return false
 }
 
 func fileExists(path string) bool {

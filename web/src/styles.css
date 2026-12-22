@@ -56,6 +56,10 @@ nav a[aria-current="page"]{color:var(--acc);font-weight:800}
  background:var(--card);color:var(--ink);font:inherit;font-size:13px}
 .skipbtn{position:absolute;right:12px;bottom:54px;min-height:44px;padding:0 16px;border:0;
  border-radius:10px;background:var(--skip);color:#06120c;font-weight:700;font-size:14px}
+.qrow{display:flex;gap:8px;padding:10px 14px 0}
+.qbtn{min-height:44px;min-width:60px;padding:0 14px;border:1px solid var(--line);border-radius:10px;
+ background:var(--card);color:var(--ink);font:inherit;font-size:14px;font-weight:700}
+.qbtn.active{background:var(--acc);color:var(--on);border-color:var(--acc)}
 .toast{position:fixed;left:14px;right:14px;bottom:72px;z-index:6;display:flex;gap:10px;
  align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);
  border-radius:12px;padding:10px 12px;font-size:14px}

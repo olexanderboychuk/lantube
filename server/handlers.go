@@ -5,9 +5,24 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// qualityFrom parses ?quality=360|720|1080 (default 360).
+func qualityFrom(r *http.Request) (int, bool) {
+	s := r.URL.Query().Get("quality")
+	if s == "" {
+		return 360, true
+	}
+	switch s {
+	case "360", "720", "1080":
+		q, _ := strconv.Atoi(s)
+		return q, true
+	}
+	return 0, false
+}
 
 type streamResp struct {
 	Ext    string `json:"ext"`
@@ -28,6 +43,7 @@ type videoResp struct {
 	ViewCount  int64      `json:"viewCount"`
 	Resume     float64    `json:"resume"`
 	Stream     streamResp `json:"stream"`
+	Qualities  []int      `json:"qualities"`
 }
 
 func handleVideo(store *Store) http.HandlerFunc {
@@ -37,13 +53,18 @@ func handleVideo(store *Store) http.HandlerFunc {
 			httpErr(w, http.StatusBadRequest, "invalid video id")
 			return
 		}
-		info, path, err := ensureVideo(store, id)
+		quality, okQ := qualityFrom(r)
+		if !okQ {
+			httpErr(w, http.StatusBadRequest, "invalid quality")
+			return
+		}
+		info, path, err := ensureVideo(store, id, quality)
 		if err != nil {
-			log.Printf("fetch %s: %v", id, err)
+			log.Printf("fetch %s q%d: %v", id, quality, err)
 			httpErr(w, http.StatusBadGateway, "could not fetch video; try Retry")
 			return
 		}
-		f := info.streamFormat()
+		f := info.streamFormat(quality)
 		size := int64(0)
 		if fi, err := statFile(path); err == nil {
 			size = fi
@@ -52,7 +73,8 @@ func handleVideo(store *Store) http.HandlerFunc {
 		resp := videoResp{
 			ID: id, Title: info.Title, Channel: info.Channel, Thumbnail: info.Thumbnail,
 			UploadDate: info.UploadDate, Duration: info.Duration, ViewCount: info.ViewCount, Resume: resume,
-			Stream: streamResp{Ext: f.Ext, Height: f.Height, Width: f.Width, Vcodec: f.Vcodec, Acodec: f.Acodec, Size: size},
+			Stream:    streamResp{Ext: f.Ext, Height: f.Height, Width: f.Width, Vcodec: f.Vcodec, Acodec: f.Acodec, Size: size},
+			Qualities: availableQualities(info),
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)
@@ -67,9 +89,14 @@ func handleStream(store *Store) http.HandlerFunc {
 			httpErr(w, http.StatusBadRequest, "invalid video id")
 			return
 		}
-		_, path, err := ensureVideo(store, id)
+		quality, okQ := qualityFrom(r)
+		if !okQ {
+			httpErr(w, http.StatusBadRequest, "invalid quality")
+			return
+		}
+		_, path, err := ensureVideo(store, id, quality)
 		if err != nil {
-			log.Printf("fetch %s: %v", id, err)
+			log.Printf("fetch %s q%d: %v", id, quality, err)
 			httpErr(w, http.StatusBadGateway, "could not fetch video; try Retry")
 			return
 		}

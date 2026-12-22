@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import {
   getJSON, fmtDur, fmtViews, saveProgress,
   SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
+  QUALITIES, savedQuality, setSavedQuality,
 } from './api.js'
 
 export function ErrorBox({ msg, onRetry }) {
@@ -129,6 +130,8 @@ export function Watch({ id }) {
   const [toast, setToast] = useState(null)
   const [sb, setSb] = useState(sbSettings())
   const [prog, setProg] = useState(0)
+  const [quality, setQuality] = useState(savedQuality())
+  const [quals, setQuals] = useState([360])
   const videoRef = useRef(null)
   const lastSaved = useRef(0)
   const resumed = useRef(false)
@@ -144,15 +147,16 @@ export function Watch({ id }) {
     setSb(sbSettings())
     try {
       const [v, s] = await Promise.all([
-        getJSON('/api/videos/' + id),
+        getJSON(`/api/videos/${id}?quality=${quality}`),
         // SponsorBlock down -> playback continues with an empty segment bar
         getJSON('/api/videos/' + id + '/segments').then(r => r.segments).catch(() => []),
       ])
       setVideo(v)
+      setQuals(Array.isArray(v.qualities) && v.qualities.length ? v.qualities : [360])
       setSegs(s || [])
     } catch (e) { setErr(e.message) }
   }
-  useEffect(load, [id])
+  useEffect(load, [id, quality])
 
   useEffect(() => {
     const sync = () => setSb(sbSettings())
@@ -243,10 +247,20 @@ export function Watch({ id }) {
     setToast(null)
   }
 
+  const qrow = (
+    <div class="qrow" role="group" aria-label="Quality">
+      {QUALITIES.map(q => quals.includes(q) ? (
+        <button key={q} class={q === quality ? 'qbtn active' : 'qbtn'} aria-pressed={q === quality}
+          onClick={() => { setSavedQuality(q); setQuality(q) }}>{q}p</button>
+      ) : null)}
+    </div>
+  )
+
   if (err) {
     return (
       <>
         <h2>Could not open video</h2>
+        {qrow}
         <ErrorBox msg={err} onRetry={load} />
       </>
     )
@@ -265,7 +279,7 @@ export function Watch({ id }) {
     <>
       <div class="player">
         <video ref={videoRef} controls playsinline preload="metadata"
-          poster={video.thumbnail} src={`/api/stream/${video.id}`}
+          poster={video.thumbnail} src={`/api/stream/${video.id}?quality=${quality}`}
           onTimeUpdate={tick} onLoadedMetadata={tick} onPause={() => save(true)}
           onEnded={() => save(true)} />
         <div class="cbar" aria-hidden="true">
@@ -282,6 +296,7 @@ export function Watch({ id }) {
           </button>
         )}
       </div>
+      {qrow}
       <h2>{video.title}</h2>
       <p class="meta-line"><small>
         {video.channel} · {fmtDur(video.duration)} · {fmtViews(video.viewCount)} views ·{' '}

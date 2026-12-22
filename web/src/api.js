@@ -47,3 +47,9 @@ export function saveProgress(id, position) {
     body: JSON.stringify({ id, position }), keepalive: true,
   }).catch(() => {})
 }
+export const QUALITIES = [360, 720, 1080]
+export function savedQuality() {
+  const q = Number(localStorage.getItem('quality') || 360)
+  return QUALITIES.includes(q) ? q : 360
+}
+export function setSavedQuality(q) { localStorage.setItem('quality', String(q)) }

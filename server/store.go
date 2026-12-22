@@ -37,6 +37,14 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS video_files(
+		video_id TEXT NOT NULL,
+		quality INTEGER NOT NULL,
+		file_path TEXT NOT NULL,
+		PRIMARY KEY(video_id, quality))`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS segments(
 		video_id TEXT PRIMARY KEY,
 		segments TEXT NOT NULL,
@@ -61,6 +69,39 @@ func (s *Store) putVideo(id string, meta []byte, path string) error {
 		ON CONFLICT(video_id) DO UPDATE SET metadata=excluded.metadata, fetched_at=excluded.fetched_at, file_path=excluded.file_path`,
 		id, meta, time.Now().Unix(), path)
 	return err
+}
+
+// updateMeta refreshes metadata from a later extraction (keeps the 360p file_path).
+func (s *Store) updateMeta(id string, meta []byte) error {
+	_, err := s.db.Exec(`UPDATE videos SET metadata=?, fetched_at=? WHERE video_id=?`, meta, time.Now().Unix(), id)
+	return err
+}
+
+// putFile caches a non-default-quality file; 360p stays in videos.file_path.
+func (s *Store) putFile(id string, quality int, path string) error {
+	_, err := s.db.Exec(`INSERT INTO video_files(video_id, quality, file_path) VALUES(?,?,?)
+		ON CONFLICT(video_id, quality) DO UPDATE SET file_path=excluded.file_path`, id, quality, path)
+	return err
+}
+
+func (s *Store) cachedFile(id string, quality int) (string, bool) {
+	var path string
+	err := s.db.QueryRow(`SELECT file_path FROM video_files WHERE video_id=? AND quality=?`, id, quality).Scan(&path)
+	return path, err == nil && path != ""
+}
+
+// videoMeta returns the metadata row regardless of whether a 360p file exists.
+func (s *Store) videoMeta(id string) (ytInfo, bool) {
+	var meta []byte
+	err := s.db.QueryRow(`SELECT metadata FROM videos WHERE video_id=?`, id).Scan(&meta)
+	if err != nil {
+		return ytInfo{}, false
+	}
+	var info ytInfo
+	if json.Unmarshal(meta, &info) != nil || info.ID != id {
+		return ytInfo{}, false
+	}
+	return info, true
 }
 
 // cachedVideo returns the video row; the caller checks the file still exists.
