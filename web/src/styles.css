@@ -1,12 +1,12 @@
 :root{
   --bg:#f6f5fa;--card:#fff;--ink:#1b1729;--mut:#6b657d;--line:#e3e0ec;
-  --acc:#6a45e8;--on:#fff;--err:#b3261e;color-scheme:light
+  --acc:#6a45e8;--on:#fff;--err:#b3261e;--skip:#14a66a;--ask:#c47f17;color-scheme:light
 }
 @media (prefers-color-scheme:dark){
   :root{
     --bg:#15111f;--card:#221c31;--ink:#f1eefa;--mut:#a39cb8;--line:#332b47;
-    --acc:#a48bff;--on:#15111f;--err:#ff9e9d;color-scheme:dark
-  }
+   --acc:#a48bff;--on:#15111f;--err:#ff9e9d;--skip:#35d693;--ask:#f0b35c;color-scheme:dark
+}
 }
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,sans-serif}
@@ -44,3 +44,29 @@ nav a[aria-current="page"]{color:var(--acc);font-weight:800}
 :root{--shimmer:linear-gradient(100deg,var(--line) 40%,var(--card) 50%,var(--line) 60%)}
 @keyframes sh{to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.skel-th,.skel-l i{animation:none}}
+.player{position:relative;background:#000}
+.player video{width:100%;aspect-ratio:16/9;display:block;background:#000}
+.segs{position:absolute;left:0;right:0;bottom:40px;height:4px;pointer-events:none}
+.seg{position:absolute;height:100%;border-radius:2px}
+.seg.skip{background:var(--skip)}
+.seg.ask{background:var(--ask)}
+.seg.off{background:var(--mut);opacity:.45}
+.skipbtn{position:absolute;right:12px;bottom:54px;min-height:44px;padding:0 16px;border:0;
+ border-radius:10px;background:var(--skip);color:#06120c;font-weight:700;font-size:14px}
+.toast{position:fixed;left:14px;right:14px;bottom:72px;z-index:6;display:flex;gap:10px;
+ align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);
+ border-radius:12px;padding:10px 12px;font-size:14px}
+.toast button{min-height:44px;padding:0 14px;border:0;border-radius:10px;background:var(--acc);
+ color:var(--on);font-weight:700}
+.hgroup{display:flex;align-items:center;gap:4px}
+.iconbtn{min-width:44px;min-height:44px;border:0;background:none;color:var(--mut);font-size:20px}
+dialog{border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);
+ padding:18px;width:min(420px,92vw)}
+dialog h3{font-size:17px;margin-bottom:2px}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.setrow{display:flex;align-items:center;justify-content:space-between;gap:12px;
+ min-height:48px;font-size:14px}
+.setrow select{min-height:44px;border:1px solid var(--line);border-radius:10px;
+ background:var(--bg);color:var(--ink);padding:0 10px;font:inherit}
+dialog > button{margin-top:12px;min-height:44px;padding:0 18px;border:0;border-radius:10px;
+ background:var(--acc);color:var(--on);font-weight:700}

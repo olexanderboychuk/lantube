@@ -37,6 +37,20 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS segments(
+		video_id TEXT PRIMARY KEY,
+		segments TEXT NOT NULL,
+		fetched_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS history(
+		video_id TEXT PRIMARY KEY,
+		position REAL NOT NULL,
+		updated_at INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -97,6 +111,79 @@ func (s *Store) putSearch(q string, results []searchEntry, fetchedAt time.Time) 
 		ON CONFLICT(query) DO UPDATE SET results=excluded.results, fetched_at=excluded.fetched_at`,
 		q, b, fetchedAt.Unix())
 	return err
+}
+
+func (s *Store) putSegments(id string, segs []segment, at time.Time) error {
+	b, err := json.Marshal(segs)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`INSERT INTO segments(video_id, segments, fetched_at) VALUES(?,?,?)
+		ON CONFLICT(video_id) DO UPDATE SET segments=excluded.segments, fetched_at=excluded.fetched_at`,
+		id, b, at.Unix())
+	return err
+}
+
+func (s *Store) cachedSegments(id string, maxAge time.Duration, now time.Time) ([]segment, bool) {
+	var meta []byte
+	var at int64
+	err := s.db.QueryRow(`SELECT segments, fetched_at FROM segments WHERE video_id=?`, id).Scan(&meta, &at)
+	if err != nil || now.Unix()-at > int64(maxAge.Seconds()) {
+		return nil, false
+	}
+	var segs []segment
+	if json.Unmarshal(meta, &segs) != nil {
+		return nil, false
+	}
+	return segs, true
+}
+
+func (s *Store) putHistory(id string, position float64, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO history(video_id, position, updated_at) VALUES(?,?,?)
+		ON CONFLICT(video_id) DO UPDATE SET position=excluded.position, updated_at=excluded.updated_at`,
+		id, position, at.Unix())
+	return err
+}
+
+func (s *Store) historyPos(id string) (float64, bool) {
+	var pos float64
+	err := s.db.QueryRow(`SELECT position FROM history WHERE video_id=?`, id).Scan(&pos)
+	return pos, err == nil
+}
+
+type historyEntry struct {
+	ID        string  `json:"id"`
+	Title     string  `json:"title"`
+	Channel   string  `json:"channel"`
+	Duration  float64 `json:"duration"`
+	Thumbnail string  `json:"thumbnail"`
+	Position  float64 `json:"position"`
+}
+
+func (s *Store) continueWatching(limit int) []historyEntry {
+	rows, err := s.db.Query(`SELECT h.position, v.metadata FROM history h
+		JOIN videos v ON v.video_id = h.video_id ORDER BY h.updated_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []historyEntry
+	for rows.Next() {
+		var pos float64
+		var meta []byte
+		if rows.Scan(&pos, &meta) != nil {
+			continue
+		}
+		var info ytInfo
+		if json.Unmarshal(meta, &info) != nil || info.ID == "" {
+			continue
+		}
+		out = append(out, historyEntry{
+			ID: info.ID, Title: info.Title, Channel: info.Channel,
+			Duration: info.Duration, Thumbnail: info.Thumbnail, Position: pos,
+		})
+	}
+	return out
 }
 
 func (s *Store) cachedSearch(q string, ttl time.Duration) ([]searchEntry, bool) {

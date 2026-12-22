@@ -18,3 +18,32 @@ export function fmtViews(n) {
   if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'k'
   return String(n)
 }
+export const SB_CATEGORIES = [
+  ['sponsor', 'Sponsor / ad read'],
+  ['intro', 'Intro animation'],
+  ['selfPromo', 'Self-promo'],
+  ['interaction', 'Interaction reminder'],
+  ['outro', 'End card / credits'],
+  ['musicOfftopic', 'Unpaid music'],
+  ['filler', 'Filler tangent'],
+]
+export const SB_LABELS = Object.fromEntries(SB_CATEGORIES)
+export const SB_DEFAULTS = {
+  sponsor: 'skip', intro: 'skip', interaction: 'skip',
+  selfPromo: 'ask', outro: 'off', musicOfftopic: 'off', filler: 'off',
+}
+export function sbSettings() {
+  try { return { ...SB_DEFAULTS, ...JSON.parse(localStorage.getItem('sb') || '{}') } }
+  catch { return { ...SB_DEFAULTS } }
+}
+export function setSBSetting(category, value) {
+  const s = sbSettings()
+  s[category] = value
+  localStorage.setItem('sb', JSON.stringify(s))
+}
+export function saveProgress(id, position) {
+  return fetch('/api/history', {
+    method: 'PUT', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id, position }), keepalive: true,
+  }).catch(() => {})
+}

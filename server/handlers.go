@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"math"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type streamResp struct {
@@ -24,6 +26,7 @@ type videoResp struct {
 	UploadDate string     `json:"uploadDate"`
 	Duration   float64    `json:"duration"`
 	ViewCount  int64      `json:"viewCount"`
+	Resume     float64    `json:"resume"`
 	Stream     streamResp `json:"stream"`
 }
 
@@ -45,9 +48,10 @@ func handleVideo(store *Store) http.HandlerFunc {
 		if fi, err := statFile(path); err == nil {
 			size = fi
 		}
+		resume, _ := store.historyPos(id)
 		resp := videoResp{
 			ID: id, Title: info.Title, Channel: info.Channel, Thumbnail: info.Thumbnail,
-			UploadDate: info.UploadDate, Duration: info.Duration, ViewCount: info.ViewCount,
+			UploadDate: info.UploadDate, Duration: info.Duration, ViewCount: info.ViewCount, Resume: resume,
 			Stream: streamResp{Ext: f.Ext, Height: f.Height, Width: f.Width, Vcodec: f.Vcodec, Acodec: f.Acodec, Size: size},
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -99,6 +103,47 @@ func handleRecent(store *Store) http.HandlerFunc {
 		videos := store.recentVideos(20)
 		if videos == nil {
 			videos = []searchEntry{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"videos": videos})
+	}
+}
+
+// PUT /api/history {"id": "...", "position": 123.4}
+func handleHistoryPut(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var p struct {
+			ID       string   `json:"id"`
+			Position *float64 `json:"position"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 512)
+		if json.NewDecoder(r.Body).Decode(&p) != nil || p.Position == nil {
+			httpErr(w, http.StatusBadRequest, "bad request body")
+			return
+		}
+		if !validVideoID(p.ID) {
+			httpErr(w, http.StatusBadRequest, "invalid video id")
+			return
+		}
+		pos := *p.Position
+		if math.IsNaN(pos) || math.IsInf(pos, 0) || pos < 0 || pos > 86400*10 {
+			httpErr(w, http.StatusBadRequest, "invalid position")
+			return
+		}
+		if err := store.putHistory(p.ID, pos, time.Now()); err != nil {
+			log.Printf("history %s: %v", p.ID, err)
+			httpErr(w, http.StatusInternalServerError, "could not save progress")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func handleHistoryGet(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		videos := store.continueWatching(12)
+		if videos == nil {
+			videos = []historyEntry{}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"videos": videos})

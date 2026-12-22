@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { getJSON, fmtDur, fmtViews } from './api.js'
+import {
+  getJSON, fmtDur, fmtViews, saveProgress,
+  SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
+} from './api.js'
 
 export function ErrorBox({ msg, onRetry }) {
   return (
@@ -10,24 +13,9 @@ export function ErrorBox({ msg, onRetry }) {
   )
 }
 
-export function VideoCard({ v, row }) {
-  return (
-    <a class={row ? 'v row' : 'v'} href={`#/watch/${v.id}`}>
-      {v.thumbnail
-        ? <img class="th" src={v.thumbnail} loading="lazy" alt="" />
-        : <div class="th" aria-hidden="true" />}
-      <span class="meta">
-        <strong>{v.title}</strong>
-        {v.channel && <small>{v.channel}</small>}
-        <small>{fmtViews(v.viewCount)} views{v.duration ? ` · ${fmtDur(v.duration)}` : ''}</small>
-      </span>
-    </a>
-  )
-}
-
 export function SkeletonList({ rows = 4 }) {
   return (
-    <div class="skel" aria-busy="true" aria-label="Loading">
+    <div aria-busy="true">
       {Array.from({ length: rows }, (_, i) => (
         <div class="skel-card" key={i}>
           <div class="skel-th" />
@@ -38,27 +26,61 @@ export function SkeletonList({ rows = 4 }) {
   )
 }
 
+export function VideoCard({ v, resume }) {
+  return (
+    <a class="v row" href={`#/watch/${v.id}`}>
+      {v.thumbnail && <img class="th" src={v.thumbnail} loading="lazy" alt="" />}
+      <span class="meta">
+        <strong>{v.title}</strong>
+        <small>{v.channel}</small>
+        <small>
+          {[v.viewCount ? fmtViews(v.viewCount) + ' views' : null,
+            v.duration ? fmtDur(v.duration) : null,
+            resume > 0 ? `resume at ${fmtDur(resume)}` : null].filter(Boolean).join(' · ')}
+        </small>
+      </span>
+    </a>
+  )
+}
+
+function Toast({ toast, onAction }) {
+  if (!toast) return null
+  return (
+    <div class="toast" role="status">
+      <span>{toast.text}</span>
+      {toast.actionLabel && <button onClick={onAction}>{toast.actionLabel}</button>}
+    </div>
+  )
+}
+
 export function Home() {
   const [videos, setVideos] = useState(null)
+  const [cont, setCont] = useState([])
   const [err, setErr] = useState('')
   const load = async () => {
     setErr('')
     setVideos(null)
     try {
-      const j = await getJSON('/api/recent')
-      setVideos(j.videos)
-    } catch (e) {
-      setErr(e.message)
-    }
+      const [r, h] = await Promise.all([
+        getJSON('/api/recent'),
+        getJSON('/api/history').catch(() => ({ videos: [] })),
+      ])
+      setVideos(r.videos)
+      setCont(h.videos || [])
+    } catch (e) { setErr(e.message) }
   }
-  useEffect(() => { load() }, [])
+  useEffect(load, [])
   return (
     <>
+      {cont.length > 0 && <>
+        <h2>Continue watching</h2>
+        {cont.map(v => <VideoCard key={v.id} v={{ ...v, viewCount: 0 }} resume={v.position} />)}
+      </>}
       <h2>Recently watched</h2>
       {err && <ErrorBox msg={err} onRetry={load} />}
       {!err && videos === null && <SkeletonList />}
-      {videos && (videos.length
-        ? videos.map((v) => <VideoCard key={v.id} v={v} row />)
+      {videos !== null && (videos.length
+        ? videos.map(v => <VideoCard key={v.id} v={v} />)
         : <p class="empty">Nothing yet. Search for something to watch.</p>)}
     </>
   )
@@ -67,22 +89,16 @@ export function Home() {
 export function Search() {
   const [q, setQ] = useState('')
   const [results, setResults] = useState(null)
-  const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
-  const input = useRef(null)
-  useEffect(() => { input.current?.focus() }, [])
+  const inputRef = useRef(null)
+  useEffect(() => inputRef.current?.focus(), [])
   const run = async (query) => {
     setErr('')
     setResults(null)
-    setLoading(true)
     try {
       const j = await getJSON('/api/search?q=' + encodeURIComponent(query))
       setResults(j.results)
-    } catch (e) {
-      setErr(e.message)
-    } finally {
-      setLoading(false)
-    }
+    } catch (e) { setErr(e.message) }
   }
   const submit = (e) => {
     e.preventDefault()
@@ -92,14 +108,14 @@ export function Search() {
   return (
     <>
       <form class="search" onSubmit={submit}>
-        <input ref={input} value={q} onInput={(e) => setQ(e.target.value)}
-          placeholder="Search videos and channels" aria-label="Search" autoComplete="off" />
+        <input ref={inputRef} value={q} onInput={e => setQ(e.target.value)}
+          placeholder="Search videos and channels" aria-label="Search" autocomplete="off" />
         <button type="submit">Go</button>
       </form>
       {err && <ErrorBox msg={err} onRetry={() => run(q.trim())} />}
-      {loading && <SkeletonList rows={5} />}
-      {results && (results.length
-        ? results.map((v) => <VideoCard key={v.id} v={v} row />)
+      {!err && results === null && q.length > 0 && <SkeletonList rows={5} />}
+      {results !== null && (results.length
+        ? results.map(v => <VideoCard key={v.id} v={v} />)
         : <p class="empty">No matches. Try a shorter word.</p>)}
     </>
   )
@@ -107,35 +123,185 @@ export function Search() {
 
 export function Watch({ id }) {
   const [video, setVideo] = useState(null)
+  const [segs, setSegs] = useState([])
   const [err, setErr] = useState('')
+  const [ask, setAsk] = useState(null)
+  const [toast, setToast] = useState(null)
+  const videoRef = useRef(null)
+  const lastSaved = useRef(0)
+  const resumed = useRef(false)
+  const handled = useRef(new Set()) // segments already acted on in this mount
+  const sb = useRef(sbSettings())
+
   const load = async () => {
     setErr('')
     setVideo(null)
+    setSegs([])
+    setAsk(null)
+    resumed.current = false
+    handled.current = new Set()
+    sb.current = sbSettings()
     try {
-      setVideo(await getJSON('/api/videos/' + id))
-    } catch (e) {
-      setErr(e.message)
-    }
+      const [v, s] = await Promise.all([
+        getJSON('/api/videos/' + id),
+        // SponsorBlock down -> playback continues with an empty segment bar
+        getJSON('/api/videos/' + id + '/segments').then(r => r.segments).catch(() => []),
+      ])
+      setVideo(v)
+      setSegs(s || [])
+    } catch (e) { setErr(e.message) }
   }
-  useEffect(() => { load() }, [id])
-  if (err) return <ErrorBox msg={err} onRetry={load} />
+  useEffect(load, [id])
+
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === 'hidden') save(true) }
+    document.addEventListener('visibilitychange', onHide)
+    return () => document.removeEventListener('visibilitychange', onHide)
+  }, [video])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 5000)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  const save = (force) => {
+    const v = videoRef.current
+    if (!v || !resumed.current) return // don't clobber stored progress before resume ran
+    if (!force && v.currentTime - lastSaved.current < 5) return
+    lastSaved.current = v.currentTime
+    saveProgress(id, Math.round(v.currentTime * 10) / 10)
+  }
+
+  const skipTo = (i, seg) => {
+    const v = videoRef.current
+    const end = Math.min(seg.end, v.duration || seg.end)
+    handled.current.add(i)
+    v.currentTime = end
+    setAsk(null)
+    return end
+  }
+
+  const tick = () => {
+    const v = videoRef.current
+    if (!v || !video) return
+    const t = v.currentTime
+    const d = v.duration || 0
+
+    if (!resumed.current && v.readyState >= 1) {
+      resumed.current = true
+      const r = video.resume || 0
+      if (r > 5 && d > 0 && r < d - 15) {
+        v.currentTime = r
+        lastSaved.current = r
+        setToast({ text: `Resumed at ${fmtDur(r)}`, actionLabel: 'Start over' })
+      }
+      return
+    }
+
+    for (let i = 0; i < segs.length; i++) {
+      if (handled.current.has(i)) continue
+      const s = segs[i]
+      const mode = sb.current[s.category] || 'off'
+      if (mode === 'off') continue
+      if (t >= s.start && t < Math.min(s.end, d || s.end) - 0.3) {
+        if (mode === 'skip') {
+          skipTo(i, s)
+          setToast({ text: `Skipped ${SB_LABELS[s.category] || s.category}`, actionLabel: 'Undo' })
+          return
+        }
+        setAsk({ i, s })
+        return
+      }
+    }
+    if (ask && (t < ask.s.start || t >= ask.s.end)) setAsk(null)
+    save(false)
+  }
+
+  useEffect(() => {
+    if (video && video.resume > 5) lastSaved.current = video.resume
+  }, [video])
+
+  const onToastAction = () => {
+    const v = videoRef.current
+    if (toast && toast.actionLabel === 'Undo' && ask === null) {
+      const last = [...handled.current].pop()
+      if (last !== undefined && segs[last]) v.currentTime = segs[last].start
+    } else if (toast && toast.actionLabel === 'Start over') {
+      v.currentTime = 0
+    }
+    setToast(null)
+  }
+
+  if (err) {
+    return (
+      <>
+        <h2>Could not open video</h2>
+        <ErrorBox msg={err} onRetry={load} />
+      </>
+    )
+  }
   if (!video) {
     return (
-      <div class="skel" aria-busy="true" aria-label="Loading">
-        <div class="skel-card wide"><div class="skel-th" /></div>
-        <p class="note"><small>First play downloads and remuxes once…</small></p>
+      <div class="watch-skel">
+        <div class="skel-th big" />
+        <div class="skel-l"><i /><i /></div>
+        <p><small>Fetching video — the first play downloads and merges once; replays are instant.</small></p>
       </div>
     )
   }
+  const dur = video.duration || 1
   return (
     <>
-      <video controls playsinline preload="metadata" poster={video.thumbnail}
-        src={`/api/stream/${video.id}`} />
+      <div class="player">
+        <video ref={videoRef} controls playsinline preload="metadata"
+          poster={video.thumbnail} src={`/api/stream/${video.id}`}
+          onTimeUpdate={tick} onLoadedMetadata={tick} onPause={() => save(true)}
+          onEnded={() => save(true)} />
+        <div class="segs" aria-hidden="true">
+          {segs.map((s, i) => {
+            const mode = sb.current[s.category] || 'off'
+            return <span key={i} class={`seg ${mode}`}
+              style={{ left: `${(s.start / dur) * 100}%`, width: `${Math.max(0.4, ((s.end - s.start) / dur) * 100)}%` }} />
+          })}
+        </div>
+        {ask && (
+          <button class="skipbtn" onClick={() => skipTo(ask.i, ask.s)}>
+            Skip {SB_LABELS[ask.s.category] || ask.s.category}
+          </button>
+        )}
+      </div>
       <h2>{video.title}</h2>
       <p class="meta-line"><small>
         {video.channel} · {fmtDur(video.duration)} · {fmtViews(video.viewCount)} views ·{' '}
         {video.stream.height}p {video.stream.ext} · {(video.stream.size / 1048576).toFixed(1)} MB
       </small></p>
+      <Toast toast={toast} onAction={onToastAction} />
     </>
+  )
+}
+
+export function SettingsDialog({ dialogRef }) {
+  const [s, setS] = useState(sbSettings())
+  const change = (c, val) => {
+    setSBSetting(c, val)
+    setS(sbSettings())
+  }
+  return (
+    <dialog ref={dialogRef}>
+      <h3>SponsorBlock</h3>
+      <p><small>skip = jump past the segment · ask = show a Skip button · off = ignore</small></p>
+      {SB_CATEGORIES.map(([c, name]) => (
+        <label class="setrow" key={c}>
+          <span>{name}</span>
+          <select value={s[c]} onChange={e => change(c, e.target.value)}>
+            <option value="off">Off</option>
+            <option value="ask">Ask</option>
+            <option value="skip">Skip</option>
+          </select>
+        </label>
+      ))}
+      <button onClick={() => dialogRef.current?.close()}>Close</button>
+    </dialog>
   )
 }

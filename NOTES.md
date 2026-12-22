@@ -59,3 +59,20 @@
   Library tab arrives in step 3 with history, not as an empty stub.
 - Mockup chips (Like / Watch later / 720p / 1x / Captions) are v1 features per the design doc's
   priority table → deliberately not built in step 2.
+- SponsorBlock: prefix-hash lookup (`skipSegments/<first 4 hex of sha256(videoID)>`) per the
+  design doc; the exact videoID is filtered out of the prefix buckets (a 4-char prefix collides
+  with many videos — confirmed live: prefix `f1d9` returns 100+ unrelated buckets). Upstream
+  wire format is `"segment":[start,end]`; our cache stores {category,start,end}. 1 h TTL, 404
+  cached as "no segments", API failure → 502 and the player continues with an empty bar.
+  Whitelisted categories: sponsor, selfPromo, interaction, intro, outro, preview,
+  musicOfftopic, filler; anything else (dealings, exclusions, sr…) is dropped.
+- Skip/ask/off per category lives in localStorage (client-side); defaults: sponsor/intro/
+  interaction = skip, selfPromo = ask, outro/music/filler = off. Gear icon in the header.
+- History: single-user — `history(video_id, position, updated_at)`; the design doc's
+  profile_id column is deferred to v2 profiles. PUT every ~5 s while playing, on pause and on
+  page hide; resume auto-seeks (>5 s in, >15 s from the end) with a "Start over" toast.
+  GET /api/history joins videos, so history rows whose video left the cache are not shown.
+- Auto-skipped segments are marked handled per mount: Undo seeks back once and does not
+  re-skip the same segment in the same playback.
+- Progress saves are suppressed until the resume check has run for the mount — otherwise a
+  tab-switch during load would store position 0 and destroy the real saved position.

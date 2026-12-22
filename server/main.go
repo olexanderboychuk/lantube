@@ -41,9 +41,12 @@ func main() {
 func newMux(store *Store) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/videos/{id}", handleVideo(store))
+	mux.HandleFunc("GET /api/videos/{id}/segments", handleSegments(store))
 	mux.HandleFunc("GET /api/stream/{id}", handleStream(store))
 	mux.HandleFunc("GET /api/search", handleSearch(store))
 	mux.HandleFunc("GET /api/recent", handleRecent(store))
+	mux.HandleFunc("GET /api/history", handleHistoryGet(store))
+	mux.HandleFunc("PUT /api/history", handleHistoryPut(store))
 	return mux
 }
 

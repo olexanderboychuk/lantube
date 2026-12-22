@@ -2,7 +2,7 @@
 
 Private, mobile-first YouTube on your home LAN. Go API + yt-dlp + ffmpeg + SQLite; Preact PWA comes in later steps.
 
-Status: **step 2** — Preact frontend (home/search/watch, dark+light themes, 44 px targets, skeletons, Retry errors) + `ytsearch` backend (30 min SQLite cache) + muxed-file playback from step 1: first play downloads the best H.264 ≤360p + AAC pair, yt-dlp merges them losslessly (`-c copy`, never transcoding) into `data/videos/{id}.mp4`, cached on disk (LRU-capped), served with native Range support — iPhone and Android both play it without any player library.
+Status: **step 3** — step 2's frontend + SponsorBlock (green/amber segment marks, auto-skip + Undo, ask button, per-category skip/ask/off settings) + local history with resume ("Continue watching" on home, auto-seek with "Start over"). Playback core unchanged: first play downloads the best H.264 ≤360p + AAC pair, yt-dlp merges them losslessly (`-c copy`, never transcoding) into `data/videos/{id}.mp4`, cached on disk (LRU-capped), served with native Range support — iPhone and Android both play it without any player library.
 
 ## Requirements
 
@@ -56,6 +56,8 @@ Search: `curl -s 'http://localhost:8060/api/search?q=despacito' | jq '.results |
 | `GET /api/stream/{id}` | the cached `{id}.mp4` via `http.ServeFile` — Range/206/416 built in, 64 KiB transfers |
 | `GET /api/search?q=` | `ytsearch15` results (id/title/channel/duration/views/thumbnail), cached 30 min |
 | `GET /api/recent` | last 20 cached videos — the home screen list |
+| `GET /api/videos/{id}/segments` | SponsorBlock segments (hash-prefix lookup, 1 h cache) |
+| `GET, PUT /api/history` | watch progress: continue-watching list / save position |
 | `GET /` | Preact app (`web/dist`, built with Vite) |
 
 ## Deploy target later (MacBook Pro 2017, Ventura Intel)
