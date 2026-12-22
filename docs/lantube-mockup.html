@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LanTube mockup</title>
+<meta name="claude:search" content="Clickable mobile mockup of LanTube, a YouTube-like video app for a home network. It shows home, watch, search and library screens with sponsor segments marked on the player. All videos are made-up samples.">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f6f5fa;--card:#fff;--ink:#1b1729;--mut:#6b657d;--line:#e3e0ec;--acc:#6a45e8;--on:#fff;--skip:#14a66a;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15111f;--card:#221c31;--ink:#f1eefa;--mut:#a39cb8;--line:#332b47;--acc:#a48bff;--on:#15111f;--skip:#35d693;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#15111f;--card:#221c31;--ink:#f1eefa;--mut:#a39cb8;--line:#332b47;--acc:#a48bff;--on:#15111f;--skip:#35d693;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{background:var(--bg);color:var(--ink);font:15px/1.4 Figtree,system-ui,sans-serif}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bg);z-index:10}
+main,nav{max-width:430px;margin:auto}
+main{padding:0 0 90px}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 16px}
+h1{font-size:22px;font-weight:800}h2{font-size:17px;padding:14px 16px 6px}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding:0 16px 12px}
+.chip{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:10px 15px;white-space:nowrap}
+.chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:var(--on)}
+.v{display:block;width:100%;text-align:left;padding:0 12px 18px}
+.th{display:block;aspect-ratio:16/9;border-radius:14px;position:relative;background:linear-gradient(140deg,var(--a),var(--b));overflow:hidden}
+.th b{position:absolute;right:8px;bottom:8px;background:#000b;color:#fff;font-size:12px;padding:2px 7px;border-radius:6px}
+.th i{position:absolute;left:0;bottom:0;height:4px;background:var(--acc);width:var(--p,0)}
+.v strong{display:block;font-weight:600;margin:8px 4px 0}
+small{color:var(--mut);font-size:13px;display:block;margin:0 4px}
+.row{display:flex;gap:12px}.row .th{width:140px;flex:none;align-self:start;border-radius:10px}
+#player{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:#000;color:#fff}
+#player .th{border-radius:0}
+#play{position:absolute;inset:0;margin:auto;width:64px;height:64px;border-radius:50%;background:#0008;color:#fff;font-size:22px}
+.bar{position:relative;height:28px;margin:0 12px}
+.bar span{position:absolute;top:12px;height:5px;border-radius:3px}
+.bar input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+#toast{position:absolute;right:10px;bottom:40px;background:var(--skip);color:#08140e;border-radius:10px;padding:8px 12px;font-weight:600}
+[hidden]{display:none!important}
+.field{margin:0 16px 12px;width:calc(100% - 32px);padding:13px 16px;border-radius:14px;border:1px solid var(--line);background:var(--card)}
+.set{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+nav{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(3,1fr);background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+nav button{padding:16px;color:var(--mut)}
+nav button[aria-current=page]{color:var(--acc);font-weight:800}
+</style></head><body>
+<main id="app"></main>
+<nav aria-label="Main"><button data-go="home">Home</button><button data-go="search">Search</button><button data-go="library">Library</button></nav>
+<script>
+const V=[
+["Building a tiny home server that sips power","Volt Workshop","14:02","212k views, 3 days ago","#5b3df5","#14a6a0",35],
+["One pot mushroom risotto, no fuss","Slow Spoon","9:47","88k views, 1 week ago","#d9730d","#8a1c4a",0],
+["Night train through the Carpathians","Rail Diaries","41:18","1.2M views, 2 months ago","#0b6e4f","#123a6b",70],
+["Why your Wi‑Fi drops in one room","Packet Path","11:30","54k views, yesterday","#b42363","#3b1d80",0]];
+const app=document.getElementById('app');
+const card=(v,i,row)=>`<button class="v ${row?'row':''}" data-v="${i}"><span class="th" style="--a:${v[4]};--b:${v[5]};--p:${v[6]}%"><b>${v[2]}</b><i></i></span><span><strong>${v[0]}</strong><small>${v[1]}</small><small>${v[3]}</small></span></button>`;
+const list=(row,a=V)=>a.map(v=>card(v,V.indexOf(v),row)).join('');
+const chips=a=>`<div class="chips">${a.map((c,i)=>`<button class="chip" data-chip aria-pressed="${!i}">${c}</button>`).join('')}</div>`;
+const screens={
+home:()=>`<header><h1>LanTube</h1><button class="chip" id="theme">Theme</button></header>${chips(['All','Subscriptions','Continue watching','Tech','Food'])}${list()}`,
+search:()=>`<header><h1>Search</h1></header><input class="field" id="q" placeholder="Search videos and channels" aria-label="Search"><div id="res">${list(true)}</div>`,
+library:()=>`<header><h1>Library</h1></header><h2>Continue watching</h2>${list(true,V.filter(v=>v[6]))}<h2>Playlists</h2><div class="set">Watch later<small>12 videos</small></div><div class="set">Liked<small>47 videos</small></div><h2>SponsorBlock</h2>${['Sponsors','Self-promotion','Intros','Subscribe reminders'].map(n=>`<label class="set">Skip ${n.toLowerCase()}<input type="checkbox" checked></label>`).join('')}`,
+watch:i=>{const v=V[i];return `<div id="player"><div class="th" style="--a:${v[4]};--b:${v[5]}"><button id="play" aria-label="Play">▶</button><div id="toast" hidden>Sponsor skipped <button id="undo"><u>Undo</u></button></div></div><div class="bar"><span style="left:0;right:0;background:#555"></span><span id="done" style="left:0;background:var(--acc)"></span><span style="left:20%;width:12%;background:var(--skip)"></span><span style="left:74%;width:6%;background:var(--skip)"></span><input type="range" id="seek" min="0" max="100" value="0" aria-label="Seek"></div></div>
+<h2>${v[0]}</h2><small style="margin:0 16px">${v[3]}</small><div class="set"><strong>${v[1]}</strong><button class="chip" data-chip aria-pressed="false">Subscribe</button></div>
+<div class="chips" style="padding-top:12px">${['Like','Watch later','720p','1x','Captions'].map(c=>`<button class="chip" data-chip aria-pressed="false">${c}</button>`).join('')}</div><h2>Up next</h2>${list(true,V.filter(x=>x!==v))}`}};
+let timer,pos=0,skipped=false;
+function stop(){clearInterval(timer);timer=0}
+function go(n,i){stop();pos=0;skipped=false;app.innerHTML=screens[n](i);document.querySelectorAll('nav button').forEach(b=>b.dataset.go===n?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));scrollTo(0,0)}
+function draw(){const $=id=>document.getElementById(id);
+if(pos>=20&&pos<32&&!skipped){pos=32;skipped=true;$('toast').hidden=false;setTimeout(()=>{const t=$('toast');t&&(t.hidden=true)},3500)}
+$('done').style.width=pos+'%';$('seek').value=pos}
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;
+if(b.dataset.go)go(b.dataset.go);
+else if(b.dataset.v)go('watch',+b.dataset.v);
+else if(b.id==='play'){if(timer){stop();b.textContent='▶'}else{b.textContent='❚❚';timer=setInterval(()=>{pos=Math.min(100,pos+1);draw();if(pos>=100){stop();b.textContent='▶'}},200)}}
+else if(b.id==='undo'){pos=20;document.getElementById('toast').hidden=true;draw()}
+else if(b.id==='theme'){const r=document.documentElement,d=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=d?'light':'dark'}
+else if('chip' in b.dataset){const g=b.parentElement;if(g.firstElementChild.getAttribute('aria-pressed')!==null&&app.querySelector('.chips')===g&&app.querySelector('h1'))g.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',x===b));else b.setAttribute('aria-pressed',b.getAttribute('aria-pressed')!=='true')}});
+document.addEventListener('input',e=>{if(e.target.id==='seek'){pos=+e.target.value;skipped=pos>=20;draw()}
+if(e.target.id==='q'){const r=V.filter(v=>(v[0]+v[1]).toLowerCase().includes(e.target.value.toLowerCase()));document.getElementById('res').innerHTML=r.length?list(true,r):'<small style="margin:0 16px">No matches. Try a shorter word.</small>'}});
+go('home');
+</script></body></html>

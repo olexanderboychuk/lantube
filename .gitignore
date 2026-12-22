@@ -4,3 +4,4 @@ data/
 *.db-shm
 server/lantube-server
 .DS_Store
+server/lantube-dev
