@@ -227,6 +227,7 @@ phone speed with full cards, without spending the yt-dlp mutex.
 | `GET /api/recommended?fresh=1` | cached `yt_items(kind=recommended)`; `fresh=1` re-fetches |
 | `GET /api/youtube/history` | cached `yt_items(kind=yt_history)`; `?fresh=1` re-fetches |
 | `POST /api/account/import` | `{added, skipped}` subscriptions seeded from the account |
+| `POST /api/account/liked` | refresh the "Liked videos" playlist; `{liked, state}` |
 | `GET /api/history` (existing, extended) | `{videos: [...resume as today…], events: [{id, videoId, title, thumbnail, channel, startedAt, position, duration, completed}], groups: [{label, events: […]}], fromYouTube: [...]}` |
 | `DELETE /api/history/{videoId}`, `DELETE /api/history` | remove local watch events + resume row for one video / all of them (LanTube only, never Google) |
 
