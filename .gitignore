@@ -14,3 +14,4 @@ web/public/caddy-root.crt
 server/testdata/live/
 
 .superpowers/
+server/server

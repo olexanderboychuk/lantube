@@ -27,9 +27,13 @@ const (
 )
 
 type accountManager struct {
-	store        *Store
-	cookiesPath  string
-	mu           sync.Mutex
+	store       *Store
+	cookiesPath string
+	// mu is the network lock: InnerTube requests are serialised, one per page kind at a time.
+	mu sync.Mutex
+	// viewMu guards the two fields the status endpoint needs. It is never held across a request, so
+	// a phone polling /api/account while a 12 MB page downloads gets an answer immediately.
+	viewMu       sync.Mutex
 	jar          *cookieJar
 	blockedUntil time.Time
 	lastFetch    map[string]time.Time
@@ -51,6 +55,7 @@ type accountStatus struct {
 	YTHistory           int          `json:"ytHistory"`
 	Liked               int          `json:"liked"`
 	Channels            int          `json:"channels"`
+	BlockedUntil        int64        `json:"blockedUntil,omitempty"`
 	InsecurePermissions bool         `json:"insecurePermissions,omitempty"`
 }
 
@@ -60,6 +65,8 @@ type importReport struct {
 }
 
 func (a *accountManager) ensureJar() (*cookieJar, accountState, string) {
+	a.viewMu.Lock()
+	defer a.viewMu.Unlock()
 	fi, err := os.Stat(a.cookiesPath)
 	if err != nil {
 		a.jar = nil
@@ -87,9 +94,10 @@ func (a *accountManager) ensureJar() (*cookieJar, accountState, string) {
 }
 
 func (a *accountManager) blocked(now time.Time) bool {
+	a.viewMu.Lock()
+	defer a.viewMu.Unlock()
 	if a.blockedUntil.IsZero() {
-		_, _, until, _ := a.store.accountStateRow()
-		if until > 0 {
+		if _, _, until, _ := a.store.accountStateRow(); until > 0 {
 			a.blockedUntil = time.Unix(until, 0)
 		}
 	}
@@ -108,32 +116,31 @@ func (a *accountManager) saveState(st accountState, msg string, now time.Time) {
 	until := time.Time{}
 	if st == stateBlocked {
 		until = now.Add(ytBlockDuration)
+		a.viewMu.Lock()
 		a.blockedUntil = until
+		a.viewMu.Unlock()
 	}
 	_ = a.store.setAccountState(st, msg, until, now)
 }
 
-func responseState(status int, body []byte, n int) accountState {
-	st := accountStateOf(status, body, n)
-	if st == stateUnavailable && status >= 200 && status < 300 && !strings.Contains(string(body), `"signInEndpoint"`) {
-		low := strings.ToLower(string(body))
-		blocked := false
-		for _, marker := range blockedMarkers {
-			if strings.Contains(low, marker) {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
-			return stateWorking
-		}
+// responseState turns a browse response into an account state. accountStateOf already rejected
+// blocks, quota and sign-in prompts, so any other 2xx we served is working; whether it held any
+// cards is the caller's problem, because only the caller knows if it is about to replace a
+// non-empty cache.
+func responseState(status int, body []byte) accountState {
+	if st := accountStateOf(status, body, 0); st != stateUnavailable {
+		return st
 	}
-	return st
+	if status >= 200 && status < 300 && !strings.Contains(string(body), `"signInEndpoint"`) {
+		return stateWorking
+	}
+	return stateUnavailable
 }
 
 // fetchPage is called with mu held; it serializes InnerTube requests and applies the shared block,
-// cookie and state handling before any caller replaces cached rows.
-func (a *accountManager) fetchPage(ctx context.Context, now time.Time, browseID, params, continuation string) ([]ytItem, string, accountState, error) {
+// cookie and state handling before any caller replaces cached rows. current is how many rows that
+// kind holds now, which is what tells an empty feed apart from a YouTube shape change.
+func (a *accountManager) fetchPage(ctx context.Context, now time.Time, browseID, params, continuation string, current int) ([]ytItem, string, accountState, error) {
 	jar, st, msg := a.ensureJar()
 	if jar == nil {
 		a.saveState(st, msg, now)
@@ -141,11 +148,20 @@ func (a *accountManager) fetchPage(ctx context.Context, now time.Time, browseID,
 	}
 	body, status, err := ytBrowse(ctx, jar, browseID, params, continuation)
 	if err != nil {
+		if ctx.Err() != nil {
+			// The phone navigated away mid-request; YouTube told us nothing.
+			return nil, "", a.currentStateValue(), err
+		}
 		a.saveState(stateUnavailable, err.Error(), now)
 		return nil, "", stateUnavailable, err
 	}
 	items, cont, _ := walkBrowse(body)
-	st = responseState(status, body, len(items))
+	st = responseState(status, body)
+	if st == stateWorking && len(items) == 0 && current > 0 {
+		// Cards used to parse from this page and none do now: YouTube renamed its renderers. Keep
+		// the rows and say so instead of replacing Home with an empty shelf.
+		st = stateUnavailable
+	}
 	return items, cont, st, nil
 }
 
@@ -154,17 +170,17 @@ func (a *accountManager) cached(kind string, now time.Time, ttl time.Duration) b
 	return ok && now.Sub(at) >= 0 && now.Sub(at) < ttl
 }
 
-func (a *accountManager) refreshRecommended(ctx context.Context, now time.Time) (int, accountState) {
+func (a *accountManager) refreshRecommended(ctx context.Context, now time.Time, fresh bool) (int, accountState) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.blocked(now) {
 		return 0, stateBlocked
 	}
-	if a.cached("recommended", now, homeTTL) {
+	if !fresh && a.cached("recommended", now, homeTTL) {
 		st, _ := a.currentState()
-		return len(a.store.ytItems("recommended", accountRowsLimit)), st
+		return a.store.countYTItems("recommended"), st
 	}
-	items, _, st, err := a.fetchPage(ctx, now, recommendedBrowseID, "", "")
+	items, _, st, err := a.fetchPage(ctx, now, recommendedBrowseID, "", "", a.store.countYTItems("recommended"))
 	if err != nil {
 		return 0, st
 	}
@@ -196,17 +212,17 @@ func (a *accountManager) refreshRecommended(ctx context.Context, now time.Time) 
 	return len(out), stateWorking
 }
 
-func (a *accountManager) refreshYTHistory(ctx context.Context, now time.Time) (int, accountState) {
+func (a *accountManager) refreshYTHistory(ctx context.Context, now time.Time, fresh bool) (int, accountState) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.blocked(now) {
 		return 0, stateBlocked
 	}
-	if a.cached("yt_history", now, ytLibraryTTL) {
+	if !fresh && a.cached("yt_history", now, ytLibraryTTL) {
 		st, _ := a.currentState()
-		return len(a.store.ytItems("yt_history", accountRowsLimit)), st
+		return a.store.countYTItems("yt_history"), st
 	}
-	items, _, st, err := a.fetchPage(ctx, now, historyBrowseID, "", "")
+	items, _, st, err := a.fetchPage(ctx, now, historyBrowseID, "", "", a.store.countYTItems("yt_history"))
 	if err != nil {
 		return 0, st
 	}
@@ -223,16 +239,16 @@ func (a *accountManager) refreshYTHistory(ctx context.Context, now time.Time) (i
 	return len(items), stateWorking
 }
 
-func (a *accountManager) refreshLiked(ctx context.Context, now time.Time) (int, accountState) {
+func (a *accountManager) refreshLiked(ctx context.Context, now time.Time, fresh bool) (int, accountState) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.blocked(now) {
 		return 0, stateBlocked
 	}
-	if a.cached("liked", now, ytLibraryTTL) {
+	if !fresh && a.cached("liked", now, ytLibraryTTL) {
 		return a.likedCount(), a.currentStateValue()
 	}
-	items, _, st, err := a.fetchPage(ctx, now, likedBrowseID, "", "")
+	items, _, st, err := a.fetchPage(ctx, now, likedBrowseID, "", "", a.likedCount())
 	if err != nil {
 		return 0, st
 	}
@@ -273,49 +289,61 @@ func stateMessage(st accountState) string {
 	}
 }
 func (a *accountManager) currentStateValue() accountState { st, _ := a.currentState(); return st }
+
+// likedCount reads the number only: the account page shows a count, the list itself is a separate
+// request.
 func (a *accountManager) likedCount() int {
-	for _, p := range a.store.listPlaylists() {
-		if p.Name == likedPlaylistName {
-			return len(p.Items)
-		}
-	}
-	return 0
+	return a.store.playlistItemCount(likedPlaylistName)
 }
 
+// status never touches the network and never waits for one: the Home screen asks for it on every
+// load, and a refresh in flight can hold the InnerTube lock for up to ytTimeout.
 func (a *accountManager) status(now time.Time) accountStatus {
-	a.mu.Lock()
 	jar, cookieState, cookieMessage := a.ensureJar()
 	state, message := a.currentState()
 	if cookieState != "" {
 		state, message = cookieState, cookieMessage
 	}
-	if a.blocked(now) {
+	isBlocked := a.blocked(now)
+	if isBlocked {
 		state, message = stateBlocked, stateMessage(stateBlocked)
+	} else if state == stateBlocked {
+		// The block expired or the user pressed Try again; nothing else overwrites the row.
+		state, message = stateUnavailable, "Nothing fetched yet."
 	}
-	a.mu.Unlock()
-	_, _, _, updated := a.store.accountStateRow()
-	out := accountStatus{State: state, Message: message, CookiePath: a.cookiesPath, LastFetched: updated, Recommended: len(a.store.ytItems("recommended", accountRowsLimit)), YTHistory: len(a.store.ytItems("yt_history", accountRowsLimit)), Liked: a.likedCount(), Channels: len(a.store.listSubs())}
+	_, _, until, updated := a.store.accountStateRow()
+	out := accountStatus{State: state, Message: message, CookiePath: a.cookiesPath, LastFetched: updated, Recommended: a.store.countYTItems("recommended"), YTHistory: a.store.countYTItems("yt_history"), Liked: a.likedCount(), Channels: len(a.store.listSubs())}
+	if isBlocked {
+		out.BlockedUntil = until // the stored deadline, so a restart still knows when it ends
+	}
 	if jar != nil {
 		out.InsecurePermissions = jar.WorldReadable
 	}
 	return out
 }
 
+// resetBlock lifts the 24 h silence and clears the stored state with it: leaving "blocked" in the
+// row would keep the banner up until some unrelated refresh happened to overwrite it.
 func (a *accountManager) resetBlock(now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.viewMu.Lock()
 	a.blockedUntil = time.Time{}
-	st, msg, _, _ := a.store.accountStateRow()
-	_ = a.store.setAccountState(st, msg, time.Time{}, now)
+	a.viewMu.Unlock()
+	_ = a.store.setAccountState("", "", time.Time{}, now)
 }
 
-func collectChannelIDs(body []byte) []string {
+// collectSubscriptions reads the channels the user follows and the token for the next page in one
+// pass over the browse response.
+func collectSubscriptions(body []byte) (ids []string, continuation string) {
 	var root any
 	if json.Unmarshal(body, &root) != nil {
-		return nil
+		return nil, ""
 	}
 	seen := map[string]bool{}
-	var ids []string
+	// The subscription grid is the only place a channel id means "the user follows this": the header
+	// carries the viewer's own channel, the guide a capped rail, and onResponseReceivedEndpoints
+	// whatever YouTube wanted to show after the page.
 	var visit func(any)
 	visit = func(node any) {
 		switch v := node.(type) {
@@ -326,7 +354,17 @@ func collectChannelIDs(body []byte) []string {
 					ids = append(ids, id)
 				}
 			}
-			for _, child := range v {
+			if continuation == "" {
+				if c, ok := v["continuationItemRenderer"].(map[string]any); ok {
+					continuation = pathStr(c, "continuationEndpoint", "continuationCommand", "token")
+				} else if c, ok := v["continuationItemViewModel"].(map[string]any); ok {
+					continuation = pathStr(c, "continuationCommand", "innertubeCommand", "continuationCommand", "token")
+				}
+			}
+			for key, child := range v {
+				if skipKeys[key] {
+					continue
+				}
 				visit(child)
 			}
 		case []any:
@@ -336,7 +374,18 @@ func collectChannelIDs(body []byte) []string {
 		}
 	}
 	visit(root)
-	return ids
+	return ids, continuation
+}
+
+var skipKeys = map[string]bool{
+	"header":                      true,
+	"topbar":                      true,
+	"guide":                       true,
+	"onResponseReceivedEndpoints": true,
+	"microformat":                 true,
+	"alerts":                      true,
+	"liveChat":                    true,
+	"trackingParams":              true,
 }
 
 func (a *accountManager) importSubscriptions(ctx context.Context, now time.Time) (importReport, accountState, error) {
@@ -359,9 +408,10 @@ func (a *accountManager) importSubscriptions(ctx context.Context, now time.Time)
 			a.saveState(stateUnavailable, err.Error(), now)
 			return report, stateUnavailable, err
 		}
-		items, next, _ := walkBrowse(body)
-		ids := collectChannelIDs(body)
-		st = responseState(status, body, len(items)+len(ids))
+		// The subscription grid holds channel cards, not video cards, so there is nothing for
+		// walkBrowse to return here - and one parse of an 8 MB page is enough.
+		ids, next := collectSubscriptions(body)
+		st = responseState(status, body)
 		if st != stateWorking {
 			a.saveState(st, stateMessage(st), now)
 			return report, st, nil

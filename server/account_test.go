@@ -18,6 +18,7 @@ type fakeTube struct {
 	*httptest.Server
 	mu      sync.Mutex
 	hits    map[string]int
+	reqs    int
 	cookies map[string]string
 }
 
@@ -36,6 +37,7 @@ func fakeInnerTube(t *testing.T, pages map[string][]byte, codes map[string]int) 
 		}
 		f.mu.Lock()
 		f.hits[req.BrowseID]++
+		f.reqs++
 		f.cookies[req.BrowseID] = r.Header.Get("Cookie")
 		f.mu.Unlock()
 		if code := codes[req.BrowseID]; code != 0 {
@@ -48,7 +50,11 @@ func fakeInnerTube(t *testing.T, pages map[string][]byte, codes map[string]int) 
 	t.Cleanup(func() { innertubeURL = old; f.Close() })
 	return f
 }
-func (f *fakeTube) hit(k string) int       { f.mu.Lock(); defer f.mu.Unlock(); return f.hits[k] }
+func (f *fakeTube) hit(k string) int { f.mu.Lock(); defer f.mu.Unlock(); return f.hits[k] }
+
+// requests counts every call, whatever it carried: a logged-in request with an unexpected browseId
+// must not slip past the "no cookies leave the box" assertions.
+func (f *fakeTube) requests() int          { f.mu.Lock(); defer f.mu.Unlock(); return f.reqs }
 func (f *fakeTube) cookie(k string) string { f.mu.Lock(); defer f.mu.Unlock(); return f.cookies[k] }
 
 func accountJar(t *testing.T, path, sid string, login bool) {
@@ -68,9 +74,22 @@ func accountPage(t *testing.T, items ...ytItem) []byte {
 	t.Helper()
 	cards := make([]any, 0, len(items))
 	for _, it := range items {
-		cards = append(cards, video(it.ID, it.Title, it.Channel, it.ChannelID, "1K views", "2 days ago"))
+		cards = append(cards, lockup(it.ID, "LOCKUP_CONTENT_TYPE_VIDEO", it.Title, badge(it.Duration), it.Channel, it.ChannelID, "1K views", "2 days ago"))
 	}
 	return jsonBytes(t, richGrid(cards...))
+}
+
+// badge renders a duration the way YouTube's overlay does, so a fixture with duration 0 (a live or
+// upcoming card) really has no badge for the walker to read.
+func badge(seconds float64) string {
+	if seconds <= 0 {
+		return ""
+	}
+	s := int(seconds + 0.5)
+	if s >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }
 func accountStore(t *testing.T) *Store {
 	t.Helper()
@@ -88,9 +107,9 @@ func accountCookies(t *testing.T) string {
 func TestAccountNoCookieFile(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"FEwhat_to_watch": {}}, nil)
 	a := newAccountManager(accountStore(t), filepath.Join(t.TempDir(), "missing"))
-	n, st := a.refreshRecommended(context.Background(), time.Now())
-	if n != 0 || st != stateNoCookies || f.hit("FEwhat_to_watch") != 0 {
-		t.Fatalf("%d %s hits=%d", n, st, f.hit("FEwhat_to_watch"))
+	n, st := a.refreshRecommended(context.Background(), time.Now(), false)
+	if n != 0 || st != stateNoCookies || f.requests() != 0 {
+		t.Fatalf("%d %s requests=%d", n, st, f.requests())
 	}
 	s := a.status(time.Now())
 	if s.State != stateNoCookies || s.Message == "" || !filepath.IsAbs(s.CookiePath) {
@@ -100,9 +119,9 @@ func TestAccountNoCookieFile(t *testing.T) {
 func TestAccountIncompleteExport(t *testing.T) {
 	f := fakeInnerTube(t, nil, nil)
 	a := newAccountManager(accountStore(t), func() string { p := filepath.Join(t.TempDir(), "c"); accountJar(t, p, "sid", false); return p }())
-	_, st := a.refreshRecommended(context.Background(), time.Now())
-	if st != stateCookiesIncomplete || f.hit("FEwhat_to_watch") != 0 {
-		t.Fatalf("state=%s hits=%d", st, f.hit("FEwhat_to_watch"))
+	_, st := a.refreshRecommended(context.Background(), time.Now(), false)
+	if st != stateCookiesIncomplete || f.requests() != 0 {
+		t.Fatalf("state=%s requests=%d", st, f.requests())
 	}
 }
 func TestRecommendedFilters(t *testing.T) {
@@ -116,17 +135,117 @@ func TestRecommendedFilters(t *testing.T) {
 	items[3].Thumbnail = ""
 	f := fakeInnerTube(t, map[string][]byte{"FEwhat_to_watch": accountPage(t, items...)}, nil)
 	a := newAccountManager(s, accountCookies(t))
-	n, st := a.refreshRecommended(context.Background(), at)
+	n, st := a.refreshRecommended(context.Background(), at, false)
 	if n != 3 || st != stateWorking || a.status(at).Recommended != 3 || f.hit("FEwhat_to_watch") != 1 {
 		t.Fatalf("n=%d st=%s status=%+v", n, st, a.status(at))
 	}
 }
+
+// TestEmptyPageKeepsCachedRows: a 200 page whose cards the walker cannot read any more is a YouTube
+// shape change, not an empty feed. Home keeps its rows and reports unavailable instead of wiping
+// them and claiming success.
+func TestEmptyPageKeepsCachedRows(t *testing.T) {
+	pages := map[string][]byte{"FEwhat_to_watch": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100), accountItem("M7lc1UVf-VE", "", 200))}
+	fakeInnerTube(t, pages, nil)
+	s := accountStore(t)
+	a := newAccountManager(s, accountCookies(t))
+	at := time.Unix(1700000000, 0)
+	if n, st := a.refreshRecommended(context.Background(), at, false); n != 2 || st != stateWorking {
+		t.Fatalf("first refresh: %d %s", n, st)
+	}
+	pages["FEwhat_to_watch"] = jsonBytes(t, richGrid(map[string]any{"someNewRenderer": map[string]any{"items": []any{}}}))
+	if n, st := a.refreshRecommended(context.Background(), at.Add(time.Minute), true); n != 0 || st != stateUnavailable {
+		t.Fatalf("unreadable page: n=%d st=%s", n, st)
+	}
+	if got := s.ytItems("recommended", 10); len(got) != 2 {
+		t.Errorf("Home kept %d rows, want the 2 cached ones", len(got))
+	}
+}
+
+// TestBlockedStateEnds: the 24 h silence has to end by itself, on this manager and after a restart,
+// and the UI needs the deadline to count down.
+func TestBlockedStateEnds(t *testing.T) {
+	s := accountStore(t)
+	a := newAccountManager(s, accountCookies(t))
+	at := time.Unix(1700000000, 0)
+	a.saveState(stateBlocked, "YouTube temporarily blocked account requests.", at)
+	st := a.status(at)
+	if st.State != stateBlocked || st.BlockedUntil != at.Add(ytBlockDuration).Unix() {
+		t.Fatalf("right after the block: %+v", st)
+	}
+	if got := a.status(at.Add(25 * time.Hour)).State; got == stateBlocked {
+		t.Errorf("still blocked 25 h later: the banner never leaves the screen")
+	}
+	b := newAccountManager(s, accountCookies(t))
+	if got := b.status(at.Add(23 * time.Hour)).State; got != stateBlocked {
+		t.Errorf("after a restart, inside the window: %s, want blocked", got)
+	}
+	if got := b.status(at.Add(25 * time.Hour)).State; got == stateBlocked {
+		t.Errorf("after a restart, past the window: %s", got)
+	}
+}
+
+// TestImportIgnoresHeaderAndGuide: the viewer's own channel in the header and the discover rail in
+// onResponseReceivedEndpoints are not subscriptions.
+func TestImportIgnoresHeaderAndGuide(t *testing.T) {
+	own := func() any {
+		return map[string]any{"browseEndpoint": map[string]any{"browseId": "UCMYOWNCHANNEL0000000000"}}
+	}
+	page := jsonBytes(t, map[string]any{
+		"header":                      map[string]any{"pageHeaderRenderer": own()},
+		"topbar":                      map[string]any{"topbarRenderer": own()},
+		"onResponseReceivedEndpoints": []any{map[string]any{"signInPromptViewModel": map[string]any{"browseEndpoint": map[string]any{"browseId": "UCDISCOVER00000000000000"}}}},
+		"contents":                    richGrid(video("00000000001", "t", "First channel", "UC0000000000000000000001", "1K views")),
+	})
+	ids, cont := collectSubscriptions(page)
+	if len(ids) != 1 || ids[0] != "UC0000000000000000000001" {
+		t.Errorf("collected %v, want only the grid card", ids)
+	}
+	if cont != "" {
+		t.Errorf("continuation %q from a page with none", cont)
+	}
+}
+
+// TestStatusDoesNotWaitForARefresh: every screen load asks /api/account how the account is doing,
+// and a page that takes seconds to arrive must not stall that answer.
+func TestStatusDoesNotWaitForARefresh(t *testing.T) {
+	page := accountPage(t, accountItem("aqz-KE-bpKQ", "", 100))
+	entered, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_, _ = w.Write(page)
+	}))
+	old := innertubeURL
+	innertubeURL = srv.URL
+	t.Cleanup(func() { innertubeURL = old; srv.Close() })
+	a := newAccountManager(accountStore(t), accountCookies(t))
+	done := make(chan int)
+	go func() {
+		n, _ := a.refreshRecommended(context.Background(), time.Now(), true)
+		done <- n
+	}()
+	<-entered
+	start := time.Now()
+	s := a.status(time.Now())
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Errorf("status waited %v behind a refresh", d)
+	}
+	if s.State == stateBlocked {
+		t.Errorf("status while fetching: %+v", s)
+	}
+	close(release)
+	if n := <-done; n != 1 {
+		t.Errorf("refresh stored %d rows, want 1", n)
+	}
+}
+
 func TestRecommendedCachedWithinTTL(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"FEwhat_to_watch": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100))}, nil)
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, _ = a.refreshRecommended(context.Background(), at)
-	_, _ = a.refreshRecommended(context.Background(), at.Add(5*time.Minute))
+	_, _ = a.refreshRecommended(context.Background(), at, false)
+	_, _ = a.refreshRecommended(context.Background(), at.Add(5*time.Minute), false)
 	if f.hit("FEwhat_to_watch") != 1 {
 		t.Fatalf("hits=%d", f.hit("FEwhat_to_watch"))
 	}
@@ -136,21 +255,21 @@ func TestAccountBlockedSuppressesRequests(t *testing.T) {
 	s := accountStore(t)
 	a := newAccountManager(s, accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, st := a.refreshRecommended(context.Background(), at)
-	_, st2 := a.refreshRecommended(context.Background(), at.Add(time.Minute))
+	_, st := a.refreshRecommended(context.Background(), at, false)
+	_, st2 := a.refreshRecommended(context.Background(), at.Add(time.Minute), false)
 	if st != stateBlocked || st2 != stateBlocked || f.hit("FEwhat_to_watch") != 1 {
 		t.Fatalf("%s %s hits=%d", st, st2, f.hit("FEwhat_to_watch"))
 	}
 	b := newAccountManager(s, accountCookies(t))
-	if _, st = b.refreshRecommended(context.Background(), at.Add(time.Hour)); st != stateBlocked || f.hit("FEwhat_to_watch") != 1 {
+	if _, st = b.refreshRecommended(context.Background(), at.Add(time.Hour), false); st != stateBlocked || f.hit("FEwhat_to_watch") != 1 {
 		t.Fatalf("fresh manager state=%s hits=%d", st, f.hit("FEwhat_to_watch"))
 	}
-	_, _ = a.refreshRecommended(context.Background(), at.Add(25*time.Hour))
+	_, _ = a.refreshRecommended(context.Background(), at.Add(25*time.Hour), false)
 	if f.hit("FEwhat_to_watch") != 2 {
 		t.Fatalf("after expiry hits=%d", f.hit("FEwhat_to_watch"))
 	}
 	a.resetBlock(at.Add(25 * time.Hour))
-	_, _ = a.refreshRecommended(context.Background(), at.Add(25*time.Hour))
+	_, _ = a.refreshRecommended(context.Background(), at.Add(25*time.Hour), false)
 	if f.hit("FEwhat_to_watch") != 3 {
 		t.Fatalf("after reset hits=%d", f.hit("FEwhat_to_watch"))
 	}
@@ -160,11 +279,11 @@ func TestAccountCookieReloadOnMtime(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"FEwhat_to_watch": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100))}, nil)
 	a := newAccountManager(accountStore(t), p)
 	at := time.Unix(1700000000, 0)
-	_, _ = a.refreshRecommended(context.Background(), at)
+	_, _ = a.refreshRecommended(context.Background(), at, false)
 	accountJar(t, p, "v2", true)
 	newer := at.Add(time.Hour)
 	_ = os.Chtimes(p, newer, newer)
-	_, _ = a.refreshRecommended(context.Background(), at.Add(11*time.Minute))
+	_, _ = a.refreshRecommended(context.Background(), at.Add(11*time.Minute), false)
 	if !strings.Contains(f.cookie("FEwhat_to_watch"), "SAPISID=v2") {
 		t.Fatalf("cookie=%q", f.cookie("FEwhat_to_watch"))
 	}
@@ -173,10 +292,10 @@ func TestAccountEmptyFeedCounts(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"FEhistory": jsonBytes(t, sections()), "VLLL": jsonBytes(t, sections())}, nil)
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, s1 := a.refreshYTHistory(context.Background(), at)
-	_, s2 := a.refreshLiked(context.Background(), at)
-	_, _ = a.refreshYTHistory(context.Background(), at.Add(time.Minute))
-	_, _ = a.refreshLiked(context.Background(), at.Add(time.Minute))
+	_, s1 := a.refreshYTHistory(context.Background(), at, false)
+	_, s2 := a.refreshLiked(context.Background(), at, false)
+	_, _ = a.refreshYTHistory(context.Background(), at.Add(time.Minute), false)
+	_, _ = a.refreshLiked(context.Background(), at.Add(time.Minute), false)
 	status := a.status(at)
 	if s1 != stateWorking || s2 != stateWorking || status.Message != "" || status.YTHistory != 0 || status.Liked != 0 || f.hit("FEhistory") != 1 || f.hit("VLLL") != 1 {
 		t.Fatalf("states=%s/%s status=%+v hits=%d/%d", s1, s2, status, f.hit("FEhistory"), f.hit("VLLL"))
@@ -186,8 +305,8 @@ func TestLikedSyncReplacesList(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"VLLL": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100), accountItem("M7lc1UVf-VE", "", 120))}, nil)
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, _ = a.refreshLiked(context.Background(), at)
-	_, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute))
+	_, _ = a.refreshLiked(context.Background(), at, false)
+	_, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute), false)
 	status := a.status(at.Add(31 * time.Minute))
 	var found bool
 	for _, p := range a.store.listPlaylists() {
@@ -268,9 +387,9 @@ func TestRefreshLikedUses30MinTTL(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"VLLL": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100))}, nil)
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, _ = a.refreshLiked(context.Background(), at)
-	_, _ = a.refreshLiked(context.Background(), at.Add(10*time.Minute))
-	_, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute))
+	_, _ = a.refreshLiked(context.Background(), at, false)
+	_, _ = a.refreshLiked(context.Background(), at.Add(10*time.Minute), false)
+	_, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute), false)
 	if f.hit("VLLL") != 2 {
 		t.Fatalf("hits=%d", f.hit("VLLL"))
 	}
