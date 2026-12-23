@@ -187,14 +187,60 @@ a.v small.chan{color:var(--ink2)}
 /* player */
 .player{position:relative;background:#000}
 .player video{width:100%;aspect-ratio:16/9;display:block;background:#000}
-.cbar{position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,.28)}
-.cbar .fill{position:absolute;left:0;top:0;bottom:0;background:var(--seek)}
-.cbar .tick{position:absolute;top:0;bottom:0}
-.cbar .tick.skip{background:var(--skip)}
-.cbar .tick.ask{background:var(--ask)}
-.cbar .tick.off{background:var(--tick-off)}
+.player{user-select:none;-webkit-user-select:none}
+.player.fs{position:fixed;inset:0;z-index:60}
+.player.fs video{height:100%;aspect-ratio:auto;object-fit:contain}
+/* custom chrome: hidden until a tap/hover; always visible while paused */
+.player:not(.showctl) .bigctl,.player:not(.showctl) .pbar,.player:not(.showctl) .ctlrow{opacity:0;pointer-events:none}
+.bigctl{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-58%);width:64px;height:64px;
+  border:0;border-radius:50%;background:rgba(0,0,0,.45);color:#fff;transition:opacity .25s
+}
+.bigctl svg{width:30px;height:30px;display:block;margin:auto}
+.ring{
+  position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;
+  border:3px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;animation:spin 1s linear infinite
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+.pbar{
+  position:absolute;left:8px;right:8px;bottom:42px;height:24px;
+  touch-action:none;cursor:pointer;transition:opacity .25s
+}
+.pbar:focus-visible{outline:2px solid var(--seek);outline-offset:2px;border-radius:6px}
+.pbar::before{content:"";position:absolute;left:0;right:0;bottom:0;height:4px;background:rgba(255,255,255,.28)}
+.pbar .bfill,.pbar .fill,.pbar .tick{position:absolute;bottom:0;height:4px}
+.pbar .bfill{left:0;background:rgba(255,255,255,.42)}
+.pbar .fill{left:0;background:var(--seek)}
+.pbar .tick.skip{background:var(--skip)}
+.pbar .tick.ask{background:var(--ask)}
+.pbar .tick.off{background:var(--tick-off)}
+.pbar .knob{
+  position:absolute;bottom:-5px;width:13px;height:13px;margin-left:-6.5px;
+  border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.5)
+}
+.ctlrow{
+  position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:2px;
+  padding:0 6px;background:linear-gradient(rgba(0,0,0,0),rgba(0,0,0,.6));transition:opacity .25s
+}
+.ctl{
+  min-width:40px;min-height:40px;border:0;border-radius:8px;background:none;
+  color:#fff;font:500 13px/1 inherit;font-variant-numeric:tabular-nums
+}
+.ctl svg{width:24px;height:24px;display:block;margin:auto}
+.timetag{margin-left:4px;color:#fff;font:12px/16px inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
+.spacer{flex:1}
+.spwrap{position:relative}
+.spmenu{
+  position:absolute;bottom:46px;right:0;display:flex;flex-direction:column;min-width:88px;
+  background:rgba(0,0,0,.85);border-radius:10px;padding:4px
+}
+.spmenu button{
+  color:#fff;background:none;border:0;font:500 13px/1 inherit;text-align:left;
+  padding:10px 12px;border-radius:8px
+}
+.spmenu button.active{background:rgba(255,255,255,.18)}
 .skipbtn{
-  position:absolute;right:16px;bottom:48px;min-height:40px;padding:0 16px;border:0;border-radius:8px;
+  position:absolute;right:12px;bottom:78px;min-height:40px;padding:0 16px;border:0;border-radius:8px;
   background:#fff;color:#0f0f0f;font-size:14px;font-weight:500
 }
 .qrow{display:flex;flex-wrap:wrap;gap:8px;padding:12px var(--pad) 0}
@@ -204,6 +250,16 @@ a.v small.chan{color:var(--ink2)}
   font-variant-numeric:tabular-nums
 }
 .qbtn.active{background:var(--btn);color:var(--on-btn)}
+.qbtn .slabel{opacity:.6;margin-right:6px}
+.qbtn .chev{display:inline-flex;vertical-align:-5px;margin-left:6px}
+.qbtn .chev svg{width:15px;height:15px;display:block;transition:transform .18s ease}
+.qbtn[aria-expanded=true] .chev svg{transform:rotate(180deg)}
+.qpanel{
+  display:flex;flex-wrap:wrap;gap:8px;margin:8px var(--pad) 0;padding:10px 12px;
+  background:var(--sheet);border:1px solid var(--hair);border-radius:12px;
+  max-height:44vh;overflow:auto
+}
+.qpanel .qbtn{background:var(--field)}
 
 /* watch page */
 .vtitle{font-size:18px;font-weight:400;line-height:24px;padding:12px var(--pad) 4px}

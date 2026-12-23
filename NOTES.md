@@ -240,7 +240,7 @@
   parses to zero cards still gets the whole-body bot-marker scan, so an all-Shorts Home page with a
   title containing "captcha" would still trip the 24 h stop — bounded by *Try again*.
 
-## Player: audio tracks (2026-12-23)
+## Player: audio tracks + custom chrome (2026-12-23)
 
 - Measured on a dubbed video (hUYP14z7zOQ): ONE HLS master carries all 21 dubbed
   audio renditions (`EXT-X-MEDIA TYPE=AUDIO`, NAME + LANGUAGE, ~2 bitrate ladders
@@ -263,11 +263,22 @@
   on request (2026-12-23): the iframe streams from youtube.com to the phone
   directly — bypassing the proxy, disk cache, SponsorBlock and resume, with ads
   and a hard failure on embed-disabled videos (error 150).
-- Decision: no full custom controls overlay. Every source plays in native
-  `<video>` (Range mp4 + HLS), iOS fullscreen/PiP need the native layer, and the
-  app already owns the parts that matter (quality chips, seek bar with segment
-  ticks, audio language, background audio). A custom transport layer is days for
-  cross-browser look only.
+- Custom player chrome (2026-12-23, requested — supersedes the earlier "keep
+  native controls" decision): the MEDIA layer stays the native `<video>` (Range
+  mp4 + HLS); only the controls are ours. Inside the player: center play/pause,
+  −10/+10 (buttons + YouTube double-tap on the video sides), draggable seek bar
+  (pointer-capture, `role=slider`, arrow keys) with buffered fill, red progress,
+  white knob and the SponsorBlock ticks — the old always-on `.cbar` strip is
+  gone, the bar lives in the player now. Plus speed menu (0.5–2×), mute, and
+  fullscreen: the WRAPPER gets `requestFullscreen` (iPhone cannot fullscreen a
+  `<video>`; webkitEnterFullscreen is the fallback [not measured on a real
+  iPhone]). Chrome auto-hides 3 s after the last tap/hover while playing, always
+  visible paused/scrubbing. PiP + Audio-only stay OUTSIDE the player (phone
+  workflow, needs no fullscreen). Live-verified in Chromium: play, auto-hide,
+  tap-show, mid-bar seek, 1.5× (survives fullscreen), mute label swap, FS in/out.
+- Quality and Audio-language are collapsible: one summary line
+  (`Quality 360p ⌄` `Audio English ⌄`), tap opens a chip panel (`.qpanel`,
+  scrolls past 44 vh), picking a chip closes it; one panel open at a time.
 
 ## Home and Library shaped like the official app (2026-12-23)
 
