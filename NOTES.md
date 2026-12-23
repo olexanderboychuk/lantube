@@ -284,9 +284,15 @@
   Escape; triggers carry `aria-haspopup`/`aria-expanded`. A non-1× speed also
   shows as its own quick `1.5×` button. Quality taps re-fetch meta, so the
   `360p MP4 · streaming` line follows the tier.
-- The knob + fill track the playhead via `requestAnimationFrame` while playing
-  (direct style writes through refs); `timeupdate` (~4 Hz) alone made the bar
-  hop, which reads as stutter. Scrubbing skips the rAF writes.
+- The seek bar has ONE writer: a permanent `requestAnimationFrame` loop sets
+  the fill/knob styles directly through refs; React must never re-style them
+  (its 1-4 Hz re-renders snap the bar back to a coarse position — the
+  oscillation read as stutter; `timeupdate` alone was one hop per ~4 s).
+  Dragging is YouTube-style: pointerdown captures + previews (pointer writes
+  the styles, label shows the target, video untouched), exactly one seek on
+  release. Seeking per `pointermove` was the "it rewinds immediately": each
+  seek flushed the hls.js buffer and the video kept restarting. The label
+  snaps to the target on release, not after the re-buffer.
 - Audio-only works everywhere, not just iPhone: off iOS the hidden `<audio>`
   gets its own hls.js instance (no native m3u8 playback elsewhere), destroyed
   on video change/unmount. Play/pause and the bar follow `active()` so the

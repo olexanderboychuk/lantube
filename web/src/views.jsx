@@ -659,7 +659,7 @@ export function Watch({ id }) {
   const [ask, setAsk] = useState(null)
   const [toast, setToast] = useToast()
   const [sb, setSb] = useState(sbSettings())
-  const [prog, setProg] = useState(0)
+  const [scrubT, setScrubT] = useState(null) // preview seconds while dragging
   const [quality, setQuality] = useState(savedQuality())
   const [quals, setQuals] = useState([360])
   const [hlsFailed, setHlsFailed] = useState(false)
@@ -691,6 +691,7 @@ export function Watch({ id }) {
   const hideT = useRef(0)
   const lastTap = useRef({ t: 0, zone: 0 })
   const scrubbing = useRef(false)
+  const scrubTarget = useRef(0)
   const tSec = useRef(-1)
   const buffRef = useRef(0)
   const [audioMode, setAudioMode] = useState(false)
@@ -936,19 +937,21 @@ export function Watch({ id }) {
     const v = active()
     if (v) v.currentTime = Math.min(Math.max(0, v.currentTime + s), v.duration || Infinity)
   }
-  // The knob and fill follow the playhead at frame rate; timeupdate alone is
-  // only ~4 Hz and the bar visibly hops. React's prog styles still apply when
-  // paused or scrubbing.
+  // The rAF loop is the ONLY writer of the fill/knob styles: React must never
+  // re-style them, or its 1-4 Hz re-renders snap the bar back to a coarse
+  // position and the knob visibly oscillates. While dragging, the pointer
+  // writes the styles instead (see setScrubAt), and the element is seeked
+  // exactly once, on release — seeking per move makes hls.js reload and the
+  // video keeps jumping back.
   useEffect(() => {
-    if (!playing) return
     let id = 0
     const step = () => {
       if (!scrubbing.current) {
-        const v = active()
+        const v = audioModeRef.current ? audioRef.current : videoRef.current
         const d = v && v.duration
-        if (d) {
+        if (d && fillRef.current) {
           const p = (v.currentTime / d * 100).toFixed(2) + '%'
-          if (fillRef.current) fillRef.current.style.width = p
+          fillRef.current.style.width = p
           if (knobRef.current) knobRef.current.style.left = p
         }
       }
@@ -956,7 +959,7 @@ export function Watch({ id }) {
     }
     id = requestAnimationFrame(step)
     return () => cancelAnimationFrame(id)
-  }, [playing, audioMode])
+  }, [])
 
   useEffect(() => {
     const h = (e) => { if (e.key === 'Escape') setPop(null) }
@@ -985,20 +988,37 @@ export function Watch({ id }) {
     setPop(null)
     poke()
   }
-  const setSeekAt = (e) => {
+  const setScrubAt = (e) => {
     const el = seekRef.current, v = active()
     if (!el || !v || !v.duration) return
     const r = el.getBoundingClientRect()
-    v.currentTime = Math.min(Math.max(0, (e.clientX - r.left) / r.width), 1) * v.duration
+    const fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))
+    scrubTarget.current = fx * v.duration
+    const p = (fx * 100).toFixed(2) + '%'
+    if (fillRef.current) fillRef.current.style.width = p
+    if (knobRef.current) knobRef.current.style.left = p
+    const s = Math.round(scrubTarget.current) // re-render the label only per second
+    if (s !== scrubT) setScrubT(s)
   }
   const barDown = (e) => {
     scrubbing.current = true
-    e.currentTarget.setPointerCapture(e.pointerId)
-    setSeekAt(e)
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
+    setScrubAt(e)
     poke()
   }
-  const barMove = (e) => { if (scrubbing.current) { setSeekAt(e); poke() } }
-  const barUp = () => { scrubbing.current = false; poke() }
+  const barMove = (e) => { if (scrubbing.current) { setScrubAt(e); poke() } }
+  const barUp = () => {
+    if (!scrubbing.current) return
+    scrubbing.current = false
+    const v = active()
+    if (v && v.duration) {
+      const t = Math.min(scrubTarget.current, v.duration - 0.1)
+      v.currentTime = t
+      tSec.current = Math.round(t); setTCur(tSec.current) // label snaps to target, not after re-buffer
+    }
+    setScrubT(null)
+    poke()
+  }
   const toggleFs = () => {
     const el = playerRef.current, v = videoRef.current
     if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return }
@@ -1109,10 +1129,7 @@ export function Watch({ id }) {
       try { navigator.mediaSession.setPositionState({ duration: d, position: t, playbackRate: 1 }) } catch {}
     }
 
-    const p = d > 0 ? t / d : 0
-    if (Math.abs(p - prog) > 0.003) setProg(p)
-
-    if ((t | 0) !== tSec.current) { tSec.current = t | 0; setTCur(t | 0) }
+    if ((t | 0) !== tSec.current && !scrubbing.current) { tSec.current = t | 0; setTCur(t | 0) }
     const b = d > 0 && v.buffered.length ? Math.min(1, v.buffered.end(v.buffered.length - 1) / d) : 0
     if (Math.abs(b - buffRef.current) > 0.01) { buffRef.current = b; setBuff(b) }
 
@@ -1283,20 +1300,20 @@ export function Watch({ id }) {
           <Icon name={playing ? 'pause' : 'play'} filled />
         </button>
         <div ref={seekRef} class="pbar" role="slider" tabIndex={0} aria-label="Seek"
-          aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={tCur}
+          aria-valuemin={0} aria-valuemax={Math.round(dur)} aria-valuenow={scrubT ?? tCur}
           onPointerDown={barDown} onPointerMove={barMove} onPointerUp={barUp} onPointerCancel={barUp}
           onKeyDown={e => {
             if (e.key === 'ArrowRight') seekBy(5); else if (e.key === 'ArrowLeft') seekBy(-5); else return
             e.preventDefault(); poke()
           }}>
           <span class="bfill" style={{ width: `${(buff * 100).toFixed(2)}%` }} />
-          <span ref={fillRef} class="fill" style={{ width: `${(prog * 100).toFixed(2)}%` }} />
+          <span ref={fillRef} class="fill" />
           {segs.map((s, i) => {
             const mode = sb[s.category] || 'off'
             return <span key={i} class={`tick ${mode}`}
               style={{ left: `${(s.start / dur) * 100}%`, width: `${Math.max(0.4, ((s.end - s.start) / dur) * 100)}%` }} />
           })}
-          <span ref={knobRef} class="knob" style={{ left: `${(prog * 100).toFixed(2)}%` }} />
+          <span ref={knobRef} class="knob" />
         </div>
         <div class="ctlrow">
           <button class="ctl" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
@@ -1308,7 +1325,7 @@ export function Watch({ id }) {
           <button class="ctl skips" aria-label="Forward 10 seconds" onClick={() => { seekBy(10); poke() }}>
             <Icon name="fw10" />
           </button>
-          <span class="timetag">{fmtDur(tCur)} / {fmtDur(video.duration)}</span>
+          <span class="timetag">{fmtDur(scrubT ?? tCur)} / {fmtDur(video.duration)}</span>
           <span class="spacer" />
           {rate !== 1 && <button class="ctl ratemark" aria-label="Playback speed" onClick={() => setPop('s')}>{rate}×</button>}
           {quals.length > 1 && (
