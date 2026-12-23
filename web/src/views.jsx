@@ -266,7 +266,7 @@ export function Home() {
           </div>
           <AccountState status={data.acct} />
           {data.rec.videos.length
-            ? data.rec.videos.map(v => <VideoCard key={v.id} v={v} />)
+            ? <div class="desktop-cards">{data.rec.videos.map(v => <VideoCard key={v.id} v={v} />)}</div>
             : <p class="empty">Nothing cached yet.</p>}
 
           <Shelf title="New from subscriptions" more={
@@ -641,7 +641,7 @@ export function ChannelPage({ id }) {
         </button>
       </div>
       {ch.videos.length
-        ? ch.videos.map(v => <VideoCard key={v.id} v={{ ...v, channel: ch.title }} />)
+        ? <div class="desktop-cards">{ch.videos.map(v => <VideoCard key={v.id} v={{ ...v, channel: ch.title }} />)}</div>
         : <p class="empty">No recent videos on this channel.</p>}
     </>
   )

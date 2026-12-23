@@ -399,3 +399,36 @@ dialog .acct{padding:0 0 8px}
 }
 .pl small{display:block;color:var(--mut);font-size:12px;line-height:18px}
 @media (prefers-reduced-motion:reduce){.shelf{scroll-behavior:auto}}
+
+/* Persistent navigation and fluid cards for wider screens. */
+@media (min-width:768px){
+  :root{--pad:24px}
+  header{max-width:none;height:64px;padding:8px 32px;border-bottom:1px solid var(--hair)}
+  main{max-width:1500px;margin:0 auto 0 200px;padding:16px 32px 48px}
+  nav{top:64px;bottom:0;right:auto;left:0;width:200px;max-width:none;display:flex;flex-direction:column;gap:4px;padding:16px 12px;border-top:0;border-right:1px solid var(--hair)}
+  nav a{display:flex;align-items:center;justify-content:flex-start;gap:16px;min-height:44px;padding:0 12px;border-radius:8px;font-size:14px;color:var(--ink2)}
+  nav a[aria-current="page"]{background:var(--surface);color:var(--ink)}
+  nav a:hover{background:var(--surface)}
+  .desktop-cards,.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:24px 16px;padding:0 var(--pad) 24px}
+  .desktop-cards a.v,.grid a.v{padding:0}
+  .shelf>a.v{flex-basis:280px}
+  .shelf>a.pl{flex-basis:190px}
+  form.search{max-width:720px}
+  .page-watch{max-width:1100px}
+  .page-watch .player{border-radius:12px;overflow:hidden}
+  .page-history .prow,.page-history .hrow{max-width:850px}
+  .page-history a.v{display:flex;align-items:flex-start;gap:16px}
+  .page-history a.v .th{width:240px;flex:none}
+  .page-history a.v .meta{padding-top:0}
+  .toast{bottom:24px}
+}
+@media (min-width:768px){
+  .shelf{display:grid;grid-auto-flow:column;grid-auto-columns:calc((100% - 48px)/4);grid-template-columns:none;gap:16px;overflow-x:auto;scrollbar-width:thin;scroll-snap-type:x proximity}
+  .shelf::-webkit-scrollbar{display:block;height:6px}
+  .shelf::-webkit-scrollbar-thumb{background:var(--raised);border-radius:4px}
+  .shelf>a{scroll-snap-align:start}
+  .shelf>a.v,.shelf>a.pl{width:auto;max-width:none;padding:0}
+}
+
+@media (min-width:768px) and (max-width:1100px){.shelf{grid-auto-columns:calc((100% - 16px)/2)}}
+@media (min-width:768px){.shelf{margin:0 var(--pad);padding:0 0 20px}}

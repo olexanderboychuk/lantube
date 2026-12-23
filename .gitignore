@@ -8,6 +8,7 @@ lantube-dev
 web/node_modules/
 web/dist/
 tools/
+bin/
 web/public/caddy-root.crt
 
 .worktrees/

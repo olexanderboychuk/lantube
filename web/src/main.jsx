@@ -51,7 +51,7 @@ function App() {
             onClick={() => dlgRef.current?.showModal()}><Icon name="settings" /></button>
         </div>
       </header>
-      <main>
+      <main class={`page-${route.name}`}>
         {route.name === 'home' && <Home />}
         {route.name === 'search' && <Search />}
         {route.name === 'library' && <Library />}
