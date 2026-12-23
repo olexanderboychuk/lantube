@@ -117,3 +117,158 @@ func TestVideoResponseCarriesResume(t *testing.T) {
 		t.Fatalf("download calls = %d, want 1 (second fetch served from cache)", *calls)
 	}
 }
+
+type historyBody struct {
+	Videos      []historyEntry `json:"videos"`
+	Events      []watchEvent   `json:"events"`
+	Groups      []watchGroup   `json:"groups"`
+	FromYouTube []ytItem       `json:"fromYouTube"`
+	State       string         `json:"state"`
+}
+
+func historyReq(t *testing.T, store *Store, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	newMux(store).ServeHTTP(w, httptest.NewRequest(method, path, nil))
+	return w
+}
+
+func getHistory(t *testing.T, store *Store) historyBody {
+	t.Helper()
+	w := historyReq(t, store, http.MethodGet, "/api/history")
+	if w.Code != http.StatusOK {
+		t.Fatalf("get history: status %d body %s", w.Code, w.Body.String())
+	}
+	var body historyBody
+	if json.Unmarshal(w.Body.Bytes(), &body) != nil {
+		t.Fatalf("bad json: %s", w.Body.String())
+	}
+	return body
+}
+
+// Three heartbeats are one session; the next one after watchSessionGap is a second session on the
+// same day, and the resume position is still whatever the player last reported.
+func TestHistoryGroupsAndReloadSplit(t *testing.T) {
+	store := newTestStore(t)
+	seedVideo(t, store, testID, "One session", time.Now())
+	for _, pos := range []string{"10", "15", "20"} {
+		if code := putHistory(t, store, `{"id":"`+testID+`","position":`+pos+`}`); code != http.StatusNoContent {
+			t.Fatalf("put %s: status %d", pos, code)
+		}
+	}
+	if events := getHistory(t, store).Events; len(events) != 1 || events[0].Position != 20 {
+		t.Fatalf("events = %+v, want one session at position 20", events)
+	}
+	if _, err := store.db.Exec(`UPDATE watch_events SET started_at=started_at-2100, updated_at=updated_at-2100`); err != nil {
+		t.Fatal(err)
+	}
+	if code := putHistory(t, store, `{"id":"`+testID+`","position":2120}`); code != http.StatusNoContent {
+		t.Fatalf("second session: status %d", code)
+	}
+	body := getHistory(t, store)
+	if len(body.Groups) != 1 || body.Groups[0].Label != "Today" {
+		t.Fatalf("groups = %+v, want a single Today group", body.Groups)
+	}
+	if got := body.Groups[0].Events; len(got) != 2 || got[0].Position != 2120 || got[1].Position != 20 {
+		t.Fatalf("Today events = %+v, want the two sessions newest first", got)
+	}
+	if len(body.Videos) != 1 || body.Videos[0].Position != 2120 {
+		t.Fatalf("resume list = %+v, want the last put position", body.Videos)
+	}
+}
+
+func TestHistoryGroupLabels(t *testing.T) {
+	// A fixed anchor: -20 h and -50 h have to land on the day before and the day before that,
+	// whatever time of day the suite runs at.
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.Local)
+	events := []watchEvent{
+		{VideoID: testID, StartedAt: now.Unix()},
+		{VideoID: "AAAAAAAAAAA", StartedAt: now.Add(-20 * time.Hour).Unix()},
+		{VideoID: "BBBBBBBBBBB", StartedAt: now.Add(-50 * time.Hour).Unix()},
+	}
+	want := []string{"Today", "Yesterday", now.Add(-50 * time.Hour).Format("2 January 2006")}
+	groups := groupWatchEvents(events, now)
+	if len(groups) != len(want) {
+		t.Fatalf("groups = %+v, want labels %v", groups, want)
+	}
+	for i, g := range groups {
+		if g.Label != want[i] {
+			t.Fatalf("groups[%d].label = %q, want %q", i, g.Label, want[i])
+		}
+		if len(g.Events) != 1 || g.Events[0].VideoID != events[i].VideoID {
+			t.Fatalf("groups[%d].events = %+v, want one event and the newest-first order kept", i, g.Events)
+		}
+	}
+	if len(groupWatchEvents(nil, now)) != 0 {
+		t.Fatal("no events, want no groups")
+	}
+}
+
+func TestHistoryEventUnknownDuration(t *testing.T) {
+	store := newTestStore(t)
+	if code := putHistory(t, store, `{"id":"AAAAAAAAAAA","position":30}`); code != http.StatusNoContent {
+		t.Fatalf("put without a videos row: status %d", code)
+	}
+	events := getHistory(t, store).Events
+	if len(events) != 1 || events[0].VideoID != "AAAAAAAAAAA" || events[0].Duration != 0 {
+		t.Fatalf("events = %+v, want one event with duration 0", events)
+	}
+}
+
+func TestHistoryFromYouTubeSection(t *testing.T) {
+	store := newTestStore(t)
+	items := []ytItem{{ID: testID, Title: "One"}, {ID: "AAAAAAAAAAA", Title: "Two"}}
+	if err := store.replaceYTItems("yt_history", items, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got := getHistory(t, store).FromYouTube
+	if len(got) != 2 || got[0].ID != testID || got[1].ID != "AAAAAAAAAAA" {
+		t.Fatalf("fromYouTube = %+v, want the two seeded items in feed order", got)
+	}
+}
+
+func TestHistoryDeleteOneAndClear(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Now()
+	seedVideo(t, store, testID, "Forget me", now)
+	seedVideo(t, store, "AAAAAAAAAAA", "Keep me", now)
+	for _, id := range []string{testID, "AAAAAAAAAAA"} {
+		if code := putHistory(t, store, `{"id":"`+id+`","position":40}`); code != http.StatusNoContent {
+			t.Fatalf("put %s: status %d", id, code)
+		}
+	}
+	if w := historyReq(t, store, http.MethodDelete, "/api/history/"+testID); w.Code != http.StatusNoContent {
+		t.Fatalf("delete one: status %d body %s", w.Code, w.Body.String())
+	}
+	body := getHistory(t, store)
+	if len(body.Events) != 1 || body.Events[0].VideoID != "AAAAAAAAAAA" {
+		t.Fatalf("events after deleting one: %+v", body.Events)
+	}
+	if len(body.Videos) != 1 || body.Videos[0].ID != "AAAAAAAAAAA" {
+		t.Fatalf("resume rows after deleting one: %+v", body.Videos)
+	}
+	if _, ok := store.videoMeta(testID); !ok {
+		t.Fatal("deleting history must not drop the cached video itself")
+	}
+	if w := historyReq(t, store, http.MethodDelete, "/api/history"); w.Code != http.StatusNoContent {
+		t.Fatalf("clear: status %d body %s", w.Code, w.Body.String())
+	}
+	body = getHistory(t, store)
+	if len(body.Events) != 0 || len(body.Groups) != 0 || len(body.Videos) != 0 {
+		t.Fatalf("after clear: events %+v groups %+v videos %+v", body.Events, body.Groups, body.Videos)
+	}
+}
+
+func TestHistoryEmptyLists(t *testing.T) {
+	store := newTestStore(t)
+	w := historyReq(t, store, http.MethodGet, "/api/history")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", w.Code, w.Body.String())
+	}
+	raw := w.Body.String()
+	for _, want := range []string{`"videos":[]`, `"events":[]`, `"groups":[]`, `"fromYouTube":[]`, `"state":""`} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("body %s, want %s", raw, want)
+		}
+	}
+}

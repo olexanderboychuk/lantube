@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"math"
 	"net/http"
@@ -184,8 +185,46 @@ func handleHistoryPut(store *Store) http.HandlerFunc {
 			httpErr(w, http.StatusInternalServerError, "could not save progress")
 			return
 		}
+		duration := 0.0
+		if info, ok := store.videoMeta(p.ID); ok {
+			duration = info.Duration
+		}
+		if err := store.recordWatch(p.ID, pos, duration, time.Now()); err != nil {
+			log.Printf("watch %s: %v", p.ID, err)
+		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// watchGroup is one day of watching, newest day first.
+type watchGroup struct {
+	Label  string       `json:"label"`
+	Events []watchEvent `json:"events"`
+}
+
+// groupWatchEvents buckets the newest-first events from watchEvents by local day, keeping the
+// order they came in. Consecutive events sharing a label share a group, so a list in order yields
+// one group per day and no empty groups.
+func groupWatchEvents(events []watchEvent, now time.Time) []watchGroup {
+	today := now.Local()
+	yesterday := today.AddDate(0, 0, -1)
+	var groups []watchGroup
+	for _, e := range events {
+		at := time.Unix(e.StartedAt, 0).Local()
+		label := at.Format("2 January 2006")
+		switch {
+		case at.Year() == today.Year() && at.YearDay() == today.YearDay():
+			label = "Today"
+		case at.Year() == yesterday.Year() && at.YearDay() == yesterday.YearDay():
+			label = "Yesterday"
+		}
+		if n := len(groups); n > 0 && groups[n-1].Label == label {
+			groups[n-1].Events = append(groups[n-1].Events, e)
+			continue
+		}
+		groups = append(groups, watchGroup{Label: label, Events: []watchEvent{e}})
+	}
+	return groups
 }
 
 func handleHistoryGet(store *Store) http.HandlerFunc {
@@ -194,7 +233,49 @@ func handleHistoryGet(store *Store) http.HandlerFunc {
 		if videos == nil {
 			videos = []historyEntry{}
 		}
+		events := store.watchEvents(50)
+		if events == nil {
+			events = []watchEvent{}
+		}
+		groups := groupWatchEvents(events, time.Now())
+		if groups == nil {
+			groups = []watchGroup{}
+		}
+		fromYT := store.ytItems("yt_history", 50)
+		if fromYT == nil {
+			fromYT = []ytItem{}
+		}
+		state, _, _, _ := store.accountStateRow()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"videos": videos})
+		json.NewEncoder(w).Encode(map[string]any{
+			"videos":      videos,
+			"events":      events,
+			"groups":      groups,
+			"fromYouTube": fromYT,
+			"state":       string(state),
+		})
+	}
+}
+
+// DELETE /api/history/{videoID} and DELETE /api/history: the sessions and the resume row are the
+// same piece of history, so they go together.
+func handleHistoryDelete(store *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		if id := r.PathValue("videoID"); id != "" {
+			if !validVideoID(id) {
+				httpErr(w, http.StatusBadRequest, "invalid video id")
+				return
+			}
+			err = errors.Join(store.deleteHistory(id), store.deleteWatchEvents(id))
+		} else {
+			err = errors.Join(store.clearHistory(), store.clearWatchEvents())
+		}
+		if err != nil {
+			log.Printf("history delete: %v", err)
+			httpErr(w, http.StatusInternalServerError, "could not clear history")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

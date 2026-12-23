@@ -51,6 +51,8 @@ func newMux(store *Store) *http.ServeMux {
 	mux.HandleFunc("GET /api/recent", handleRecent(store))
 	mux.HandleFunc("GET /api/history", handleHistoryGet(store))
 	mux.HandleFunc("PUT /api/history", handleHistoryPut(store))
+	mux.HandleFunc("DELETE /api/history", handleHistoryDelete(store))
+	mux.HandleFunc("DELETE /api/history/{videoID}", handleHistoryDelete(store))
 	mux.HandleFunc("GET /api/subscriptions", handleSubs(store))
 	mux.HandleFunc("POST /api/subscriptions", handleSubs(store))
 	mux.HandleFunc("DELETE /api/subscriptions/{id}", handleSubs(store))
