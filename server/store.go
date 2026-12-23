@@ -112,6 +112,7 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// grp is part of the primary key: YouTube history holds one video once per date it was watched.
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS yt_items(
 		kind TEXT NOT NULL,
 		video_id TEXT NOT NULL,
@@ -125,7 +126,7 @@ func openStore(path string) (*Store, error) {
 		grp TEXT NOT NULL DEFAULT '',
 		position INTEGER NOT NULL DEFAULT 0,
 		fetched_at INTEGER NOT NULL,
-		PRIMARY KEY(kind, video_id))`); err != nil {
+		PRIMARY KEY(kind, video_id, grp))`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -305,6 +306,18 @@ type historyEntry struct {
 	Duration  float64 `json:"duration"`
 	Thumbnail string  `json:"thumbnail"`
 	Position  float64 `json:"position"`
+}
+
+// deleteHistory and clearHistory drop the resume rows; the watch events go through
+// deleteWatchEvents and clearWatchEvents, so both views of history clear together.
+func (s *Store) deleteHistory(videoID string) error {
+	_, err := s.db.Exec(`DELETE FROM history WHERE video_id=?`, videoID)
+	return err
+}
+
+func (s *Store) clearHistory() error {
+	_, err := s.db.Exec(`DELETE FROM history`)
+	return err
 }
 
 func (s *Store) continueWatching(limit int) []historyEntry {
@@ -671,7 +684,7 @@ func (s *Store) recordWatch(videoID string, position, duration float64, at time.
 // right after the LRU evicted the file.
 func (s *Store) watchEvents(limit int) []watchEvent {
 	rows, err := s.db.Query(`SELECT e.id, e.video_id, e.position, e.started_at, e.completed, v.metadata
-		FROM watch_events e LEFT JOIN videos v ON v.video_id=e.video_id ORDER BY e.updated_at DESC LIMIT ?`, limit)
+		FROM watch_events e LEFT JOIN videos v ON v.video_id=e.video_id ORDER BY e.updated_at DESC, e.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
 	}

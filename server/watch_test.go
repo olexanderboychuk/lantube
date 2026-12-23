@@ -117,6 +117,95 @@ func TestRecordWatchCompleted(t *testing.T) {
 	}
 }
 
+// TestRecordWatchSessionGap pins the coalescing boundary: the last report inside the gap updates
+// the open session, the first one past it starts a new row, and a small position that arrives
+// mid-session rewinds the session instead of being dropped.
+func TestRecordWatchSessionGap(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now()
+	mustWatch(t, s, "aqz-KE-bpKQ", 100, 300, now)
+	mustWatch(t, s, "aqz-KE-bpKQ", 5, 300, now.Add(60*time.Second))
+	got := s.watchEvents(10)
+	if len(got) != 1 {
+		t.Fatalf("mid-session rewind: %d events, want 1", len(got))
+	}
+	if got[0].Position != 5 {
+		t.Errorf("position %v, want 5 (the session follows the player back)", got[0].Position)
+	}
+	mustWatch(t, s, "aqz-KE-bpKQ", 120, 300, now.Add(600*time.Second))
+	if n := countRows(t, s, `SELECT COUNT(*) FROM watch_events`); n != 1 {
+		t.Errorf("exactly 600 s after the last report: %d rows, want 1 (the gap is inclusive)", n)
+	}
+	mustWatch(t, s, "aqz-KE-bpKQ", 200, 300, now.Add(1201*time.Second))
+	if n := countRows(t, s, `SELECT COUNT(*) FROM watch_events`); n != 2 {
+		t.Errorf("601 s after the last report: %d rows, want 2 (a new session)", n)
+	}
+	if got := s.watchEvents(10); got[0].StartedAt != now.Add(1201*time.Second).Unix() {
+		t.Errorf("startedAt %d, want the new session's start %d", got[0].StartedAt, now.Add(1201*time.Second).Unix())
+	}
+}
+
+// TestRecordWatchCompletedFlipsBack: a session that reached 95 % and was rewound must stop
+// suppressing the video in recommendations, and must stay one row.
+func TestRecordWatchCompletedFlipsBack(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now()
+	mustWatch(t, s, "aqz-KE-bpKQ", 286, 300, now)
+	mustWatch(t, s, "aqz-KE-bpKQ", 200, 300, now.Add(60*time.Second))
+	got := s.watchEvents(10)
+	if len(got) != 1 {
+		t.Fatalf("%d events, want 1", len(got))
+	}
+	if got[0].Completed {
+		t.Error("completed stayed true after rewinding to 200/300")
+	}
+	if got[0].StartedAt != now.Unix() {
+		t.Errorf("startedAt %d, want the session start %d", got[0].StartedAt, now.Unix())
+	}
+	if s.finishedVideoIDs()["aqz-KE-bpKQ"] {
+		t.Error("finishedVideoIDs still reports the rewound video as finished")
+	}
+}
+
+// TestWatchEventsOrder: reports for different videos in the same second share updated_at, so the
+// row id keeps the newest-first order the history page shows deterministic.
+func TestWatchEventsOrder(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Now()
+	for _, id := range []string{"aqz-KE-bpKQ", "M7lc1UVf-VE", "t3Xlv_kDDu0"} {
+		mustWatch(t, s, id, 10, 300, now)
+	}
+	got := s.watchEvents(10)
+	if len(got) != 3 {
+		t.Fatalf("%d events, want 3", len(got))
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i].ID >= got[i-1].ID {
+			t.Errorf("events %d, %d are not newest-first with equal timestamps", got[i-1].ID, got[i].ID)
+		}
+	}
+}
+
+// TestReplaceYTItemsKeepsSameVideoPerGroup: walkBrowse dedupes by id+group, so one video watched on
+// two dates arrives twice in one refresh and both rows have to survive.
+func TestReplaceYTItemsKeepsSameVideoPerGroup(t *testing.T) {
+	s := newTestStore(t)
+	items := []ytItem{
+		{ID: "aqz-KE-bpKQ", Title: "Example title 1", Group: "Nov 18"},
+		{ID: "aqz-KE-bpKQ", Title: "Example title 1", Group: "Nov 6"},
+		{ID: "M7lc1UVf-VE", Title: "Example title 2", Group: "Nov 6"},
+	}
+	if err := s.replaceYTItems("yt_history", items, time.Now()); err != nil {
+		t.Fatalf("one video watched on two dates: %v", err)
+	}
+	got := s.ytItems("yt_history", 10)
+	if len(got) != 3 {
+		t.Fatalf("%d rows, want 3: %+v", len(got), got)
+	}
+	if got[0].ID != "aqz-KE-bpKQ" || got[0].Group != "Nov 18" || got[1].ID != "aqz-KE-bpKQ" || got[1].Group != "Nov 6" {
+		t.Errorf("rows lost their feed order or their group: %+v", got)
+	}
+}
 func TestFinishedVideoIDs(t *testing.T) {
 	s := newTestStore(t)
 	now := time.Now()
