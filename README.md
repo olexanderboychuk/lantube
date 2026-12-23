@@ -50,7 +50,7 @@ flowchart LR
 
 | Area | What you get |
 |---|---|
-| Playback | HLS streaming (1080p ladder, capped per quality chip), 360p whole-file fallback, resume position |
+| Playback | HLS streaming (1080p ladder, capped per quality chip), 360p whole-file fallback, resume position, background playback (Android: any stream + lock-screen controls; iPhone: “Audio only” mode keeps playing with the screen locked) |
 | SponsorBlock | segment marks, auto-skip / ask / off per category, Undo toast |
 | Browsing | Home shelves (continue watching, new from subscriptions from channel RSS), channel pages, search (ytsearch15) |
 | Library tab | watch history, playlists as covers (Watch later, Liked videos) that open on their own page, subscriptions with import |

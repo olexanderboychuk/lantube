@@ -6,6 +6,47 @@ import {
   QUALITIES, savedQuality, setSavedQuality,
 } from './api.js'
 
+const IS_IPHONE = /iPhone|iPod|iPad/i.test(navigator.userAgent)
+// iOS home-screen web apps have no PiP pathway at all (WebKit bug 303885,
+// rdar://121964774, still open): the control is missing and the API throws.
+const IS_IOS_STANDALONE = IS_IPHONE && navigator.standalone === true
+// Per the bug report, document.pictureInPictureEnabled lies in that container;
+// webkitSupportsPresentationMode('picture-in-picture') is the only honest probe.
+const pipSupported = (v) => {
+  try {
+    if (typeof v.webkitSupportsPresentationMode === 'function') {
+      return v.webkitSupportsPresentationMode('picture-in-picture') === true
+    }
+  } catch {}
+  return document.pictureInPictureEnabled === true
+}
+
+// Audio-only HLS playlist (same-origin proxy URL) from the rewritten master;
+// WebKit only keeps video-less media playing once the screen locks.
+async function fetchAudioURI(id) {
+  const r = await fetch(`/api/hls/${id}?quality=1080`)
+  if (!r.ok) throw new Error('audio-only stream unavailable')
+  const lines = (await r.text()).split('\n')
+  const groups = new Map() // GROUP-ID -> audio-only playlist URI
+  for (const l of lines) {
+    if (!l.startsWith('#EXT-X-MEDIA') || !l.includes('TYPE=AUDIO')) continue
+    const g = l.match(/GROUP-ID="([^"]*)"/), u = l.match(/URI="([^"]+)"/)
+    if (g && u) groups.set(g[1], u[1])
+  }
+  // Follow the best H.264 variant's audio group (AAC-LC, not the HE-AAC economy
+  // ladder YouTube pairs with the low-bitrate variants); fall back to any.
+  let best = null, bestBW = -1
+  for (const l of lines) {
+    if (!l.startsWith('#EXT-X-STREAM-INF') || !l.includes('avc1')) continue
+    const g = (l.match(/AUDIO="([^"]*)"/) || [])[1]
+    const bw = +(l.match(/BANDWIDTH=(\d+)/) || [0, 0])[1]
+    if (g && groups.has(g) && bw > bestBW) { bestBW = bw; best = groups.get(g) }
+  }
+  const uri = best || groups.values().next().value
+  if (!uri) throw new Error('no audio rendition')
+  return uri
+}
+
 const ICONS = {
   play: <path d="M8 6.5 17.5 12 8 17.5z" />,
   back: <path d="M15 5 8 12l7 7" />,
@@ -607,6 +648,16 @@ export function Watch({ id }) {
   const handled = useRef(new Set()) // segments already acted on in this mount
   const lastId = useRef('')
   const [busy, setBusy] = useState(false)
+  const [audioMode, setAudioMode] = useState(false)
+  const [pipOn, setPipOn] = useState(false)
+  const [pipOk, setPipOk] = useState(false)
+  const audioRef = useRef(null)
+  const audioModeRef = useRef(false)
+  const audioURL = useRef('') // prefetched audio-only playlist for this id
+  const msPos = useRef(-9) // last Media Session position report
+  audioModeRef.current = audioMode
+  // The element playback and progress follow: <audio> in audio-only mode.
+  const active = () => (audioModeRef.current ? audioRef.current : videoRef.current)
 
   const load = async () => {
     const isNew = lastId.current !== id
@@ -620,6 +671,13 @@ export function Watch({ id }) {
       setHlsFailed(false)
       resumed.current = false
       handled.current = new Set()
+      setAudioMode(false)
+      audioURL.current = ''
+      msPos.current = -9
+      const a = audioRef.current
+      if (a) { a.pause(); a.removeAttribute('src') }
+      clearTimeout(wd.current)
+      try { if ('audioSession' in navigator) navigator.audioSession.type = 'auto' } catch {}
     } else {
       setBusy(true) // quality switch: keep the player mounted, playback keeps going
     }
@@ -711,13 +769,148 @@ export function Watch({ id }) {
   }, [])
 
   useEffect(() => {
-    const onHide = () => { if (document.visibilityState === 'hidden') save(true) }
+    const onHide = () => {
+      if (document.visibilityState !== 'hidden') return
+      save(true)
+      // Auto-PiP: iOS rejects this without user activation (NotAllowedError)
+      // today, so the pause→resume hack is what keeps Safari-tab audio alive
+      // meanwhile; if Apple ever lifts the gesture rule this starts working.
+      const v = videoRef.current
+      if (pipOk && !audioModeRef.current && v && !v.paused) v.requestPictureInPicture().catch(() => {})
+    }
     document.addEventListener('visibilitychange', onHide)
     return () => document.removeEventListener('visibilitychange', onHide)
+  }, [video, pipOk])
+
+  // Lock-screen / media notification: Android keeps this audio playing in the
+  // background; iOS gets controls, and audio keeps playing in audio-only mode.
+  // iOS 26 drops handlers registered before playback started, so re-register
+  // them on every `playing` event.
+  const regMS = () => {
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    const artwork = [{ src: '/icons/apple-touch-180.png', sizes: '180x180', type: 'image/png' }]
+    if (video && video.thumbnail) artwork.push({ src: video.thumbnail, sizes: '480x360', type: 'image/jpeg' })
+    try {
+      ms.metadata = video ? new MediaMetadata({
+        title: video.title, artist: video.channel || '', album: 'LanTube', artwork,
+      }) : null
+    } catch {}
+    const actions = {
+      play: () => { active()?.play().catch(() => {}) },
+      pause: () => active()?.pause(),
+      seekto: (d) => { const v = active(); if (v && d.seekTime != null) v.currentTime = d.seekTime },
+      seekbackward: (d) => seekBy(-(d.seekOffset || 15)),
+      seekforward: (d) => seekBy(d.seekOffset || 15),
+    }
+    for (const [name, fn] of Object.entries(actions)) {
+      try { ms.setActionHandler(name, fn) } catch { /* unsupported action */ }
+    }
+  }
+  useEffect(() => {
+    regMS()
+    return () => {
+      for (const name of ['play', 'pause', 'seekto', 'seekbackward', 'seekforward']) {
+        try { navigator.mediaSession?.setActionHandler(name, null) } catch {}
+      }
+      try { if ('mediaSession' in navigator) navigator.mediaSession.metadata = null } catch {}
+    }
   }, [video])
 
-  const save = (force) => {
+  // iPhone: preload the audio-only rendition so the toggle's play() runs inside
+  // the tap's activation window (a play() after an await is not a gesture).
+  useEffect(() => {
+    audioURL.current = ''
+    if (!IS_IPHONE || !video || !video.hls || hlsFailed) return
+    fetchAudioURI(id).then((u) => { audioURL.current = u }, () => {})
+  }, [id, video === null, hlsFailed])
+
+  // iOS 26 home-screen apps can resume from background reporting `playing`
+  // while the stream is silently frozen (WebKit bug 295518): trust
+  // currentTime, not events — reconnect once with a fresh URL, then give up.
+  const wd = useRef(0)
+  const wdTried = useRef(false)
+  const hiddenAt = useRef(0)
+  const resumeTries = useRef(0)
+  const audioSrc = () => { audioRef.current.src = audioURL.current + '?_=' + Date.now() }
+  const armWd = () => {
+    clearTimeout(wd.current)
+    const base = audioRef.current ? audioRef.current.currentTime : 0
+    wd.current = setTimeout(() => {
+      const a = audioRef.current
+      if (!audioModeRef.current || !a || a.paused) return
+      if (a.currentTime - base >= 0.25) { wdTried.current = false; armWd(); return }
+      if (wdTried.current) { setToast({ text: 'Audio-only stalled — tap Audio only to restart' }); return }
+      wdTried.current = true
+      const t = a.currentTime
+      audioSrc()
+      a.currentTime = t
+      a.play().catch(() => {})
+      armWd()
+    }, 4000)
+  }
+  useEffect(() => {
+    const wake = () => {
+      if (document.hidden) { hiddenAt.current = Date.now(); return }
+      resumeTries.current = 0
+      if (audioModeRef.current) armWd()
+    }
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('focus', wake)
+    window.addEventListener('pageshow', wake)
+    return () => {
+      clearTimeout(wd.current)
+      try { if ('audioSession' in navigator) navigator.audioSession.type = 'auto' } catch {}
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('pageshow', wake)
+    }
+  }, [])
+
+  const seekBy = (s) => {
+    const v = active()
+    if (v) v.currentTime = Math.min(Math.max(0, v.currentTime + s), v.duration || Infinity)
+  }
+  useEffect(() => {
     const v = videoRef.current
+    if (!v) return
+    setPipOk(pipSupported(v))
+    const on = () => setPipOn(true), off = () => setPipOn(false)
+    v.addEventListener('enterpictureinpicture', on)
+    v.addEventListener('leavepictureinpicture', off)
+    return () => {
+      v.removeEventListener('enterpictureinpicture', on)
+      v.removeEventListener('leavepictureinpicture', off)
+      if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {})
+    }
+  }, [video])
+
+  const onPlayEl = () => {
+    try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing' } catch {}
+  }
+  const onPauseEl = (e) => {
+    const el = e.currentTarget
+    if (el === active()) {
+      // iOS pauses the audio element at the instant of locking even with a
+      // playback session; the widget's play button works and an element that
+      // already started needs no fresh gesture — so resume it ourselves. Only
+      // inside a short window after backgrounding, so a deliberate widget
+      // pause seconds later is respected.
+      const ms = 'mediaSession' in navigator ? navigator.mediaSession : null
+      const set = (s) => { try { if (ms) ms.playbackState = s } catch {} }
+      if ((audioModeRef.current || !IS_IOS_STANDALONE) && !el.ended && document.hidden
+          && Date.now() - hiddenAt.current < 2500 && resumeTries.current < 2) {
+        resumeTries.current++
+        el.play().then(() => set('playing'), () => set('paused'))
+      } else {
+        set('paused')
+      }
+    }
+    save(true)
+  }
+
+  const save = (force) => {
+    const v = active()
     if (!v || !resumed.current) return // don't clobber stored progress before resume ran
     if (!force && v.currentTime - lastSaved.current < 5) return
     lastSaved.current = v.currentTime
@@ -725,7 +918,7 @@ export function Watch({ id }) {
   }
 
   const skipTo = (i, seg) => {
-    const v = videoRef.current
+    const v = active()
     const end = Math.min(seg.end, v.duration || seg.end)
     handled.current.add(i)
     v.currentTime = end
@@ -734,7 +927,7 @@ export function Watch({ id }) {
   }
 
   const tick = () => {
-    const v = videoRef.current
+    const v = active()
     if (!v || !video) return
     const t = v.currentTime
     const d = v.duration || 0
@@ -748,6 +941,11 @@ export function Watch({ id }) {
         setToast({ text: `Resumed at ${fmtDur(r)}`, actionLabel: 'Start over' })
       }
       return
+    }
+
+    if ('mediaSession' in navigator && d > 0 && Math.abs(t - msPos.current) > 3) {
+      msPos.current = t
+      try { navigator.mediaSession.setPositionState({ duration: d, position: t, playbackRate: 1 }) } catch {}
     }
 
     const p = d > 0 ? t / d : 0
@@ -777,7 +975,7 @@ export function Watch({ id }) {
   }, [video])
 
   const onToastAction = () => {
-    const v = videoRef.current
+    const v = active()
     if (toast && toast.actionLabel === 'Undo' && ask === null) {
       const last = [...handled.current].pop()
       if (last !== undefined && segs[last]) v.currentTime = segs[last].start
@@ -808,6 +1006,63 @@ export function Watch({ id }) {
         setSaves(s => ({ ...s, [video.id]: { pid: j.playlist, name: 'Watch later' } }))
       }
     } catch (e) { setToast({ text: 'Could not save video' }) }
+  }
+
+  // iPhone cannot background-play a <video> (WebKit suspends video-with-sound
+  // once the app is hidden); audio-only mode streams the HLS audio rendition
+  // through a hidden <audio>, which WebKit lets keep playing while locked.
+  const toggleAudio = async () => {
+    const v = videoRef.current, a = audioRef.current
+    if (!audioMode) {
+      if (!audioURL.current) {
+        try { audioURL.current = await fetchAudioURI(id) } catch { setToast({ text: 'Audio-only not available' }); return }
+      }
+      // Without an explicit playback session iOS 26 keeps the page ambient,
+      // and ambient audio is suspended the moment the screen locks.
+      try { if ('audioSession' in navigator) navigator.audioSession.type = 'playback' } catch {}
+      wdTried.current = false
+      resumeTries.current = 0
+      audioSrc()
+      v.pause()
+      a.currentTime = v.currentTime
+      audioModeRef.current = true
+      a.play().catch(() => {
+        audioModeRef.current = false
+        setAudioMode(false)
+        setToast({ text: 'Could not start audio-only playback' })
+      })
+      setAudioMode(true)
+    } else {
+      exitAudio()
+    }
+  }
+
+  const exitAudio = () => {
+    audioModeRef.current = false
+    clearTimeout(wd.current)
+    try { if ('audioSession' in navigator) navigator.audioSession.type = 'auto' } catch {}
+    const a = audioRef.current
+    a.pause()
+    videoRef.current.currentTime = a.currentTime
+    videoRef.current.play().catch(() => {})
+    setAudioMode(false)
+  }
+
+  // The background-audio path other sites use: start Picture in Picture and
+  // swipe the floating window away — the system keeps the sound playing with
+  // this app in the background. Impossible in iOS home-screen apps (bug above).
+  const togglePip = async () => {
+    const v = videoRef.current
+    if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(() => {}); return }
+    if (audioModeRef.current) exitAudio()
+    try { await v.requestPictureInPicture(); return } catch {}
+    try {
+      if (typeof v.webkitSetPresentationMode === 'function' && v.webkitPresentationMode !== 'picture-in-picture') {
+        v.webkitSetPresentationMode('picture-in-picture')
+        return
+      }
+    } catch {}
+    setToast({ text: IS_IPHONE ? 'PiP refused — use Audio only instead' : 'Picture-in-Picture not available' })
   }
 
   const qrow = (
@@ -843,8 +1098,12 @@ export function Watch({ id }) {
       <div class="player">
         <video ref={videoRef} controls playsinline preload="metadata"
           poster={video.thumbnail}
-          onTimeUpdate={tick} onLoadedMetadata={tick} onPause={() => save(true)}
-          onEnded={() => save(true)} />
+          onTimeUpdate={tick} onLoadedMetadata={tick} onPlaying={regMS}
+          onPlay={onPlayEl} onPause={onPauseEl} onEnded={onPauseEl} />
+        <audio ref={audioRef} style={{ display: 'none' }}
+          onTimeUpdate={tick} onLoadedMetadata={tick}
+          onPlaying={() => { regMS(); armWd() }}
+          onPlay={onPlayEl} onPause={onPauseEl} onEnded={onPauseEl} />
         <div class="cbar" aria-hidden="true">
           <span class="fill" style={{ width: `${(prog * 100).toFixed(2)}%` }} />
           {segs.map((s, i) => {
@@ -860,6 +1119,21 @@ export function Watch({ id }) {
         )}
       </div>
       {qrow}
+      {(IS_IPHONE && video.hls && !hlsFailed) || pipOk ? (
+        <div class="qrow" role="group" aria-label="Background playback">
+          {IS_IPHONE && video.hls && !hlsFailed && (
+            <button class={audioMode ? 'qbtn active' : 'qbtn'} aria-pressed={audioMode} onClick={toggleAudio}>
+              Audio only
+            </button>
+          )}
+          {pipOk && (
+            <button class={pipOn ? 'qbtn active' : 'qbtn'} aria-pressed={pipOn} onClick={togglePip}>
+              PiP
+            </button>
+          )}
+        </div>
+      ) : null}
+      {audioMode && <p class="meta-line">Keeps playing when the screen locks or the app goes to the background.</p>}
       {busy && <p class="meta-line">Switching quality</p>}
       <h2 class="vtitle">{video.title}</h2>
       <p class="stats">
@@ -916,6 +1190,7 @@ export function SettingsDialog({ dialogRef }) {
   return (
     <dialog ref={dialogRef}
       onToggle={e => { if (e.currentTarget.open) readAccount() }}>
+      <p class="meta-line">Build {__BUILD__}</p>
       <h3>SponsorBlock</h3>
       <p>Skip jumps past the segment. Ask shows a Skip button. Off leaves the segment in.</p>
       {SB_CATEGORIES.map(([c, name]) => (
