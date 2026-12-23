@@ -276,9 +276,12 @@
   visible paused/scrubbing. PiP + Audio-only stay OUTSIDE the player (phone
   workflow, needs no fullscreen). Live-verified in Chromium: play, auto-hide,
   tap-show, mid-bar seek, 1.5× (survives fullscreen), mute label swap, FS in/out.
-- Quality and Audio-language are collapsible: one summary line
-  (`Quality 360p ⌄` `Audio English ⌄`), tap opens a chip panel (`.qpanel`,
-  scrolls past 44 vh), picking a chip closes it; one panel open at a time.
+- All settings live INSIDE the player (the chip rows below it are gone): the
+  gear button opens a `.setmenu` popover with Speed / Quality / Audio / Playback
+  chip sections (Audio-only + PiP toggles are the Playback section); the menu
+  survives chip taps, closes on a video tap or the gear. A non-1× speed shows
+  as its own quick button on the row. Quality taps still re-fetch meta, so the
+  `360p MP4 · streaming` line follows the tier.
 
 ## Home and Library shaped like the official app (2026-12-23)
 
