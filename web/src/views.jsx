@@ -1070,7 +1070,8 @@ export function Watch({ id }) {
   }
   const onPauseEl = (e) => {
     const el = e.currentTarget
-    if (el === videoRef.current) setCtl(true)
+    setPlaying(false) // without this the state sticks at true and the
+    if (el === videoRef.current) setCtl(true) // play/pause icons never flip
     if (el === active()) {
       // iOS pauses the audio element at the instant of locking even with a
       // playback session; the widget's play button works and an element that
