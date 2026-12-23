@@ -104,6 +104,29 @@ func accountCookies(t *testing.T) string {
 	return p
 }
 
+// TestRecommendedSurvivesMarkerWords pins the wiring the accountStateOf table cannot reach: the
+// caller has to hand its parsed card count into the state decision, or a recommendations page whose
+// titles happen to contain a bot-check marker parks the account in a 24 h hard stop.
+func TestRecommendedSurvivesMarkerWords(t *testing.T) {
+	ch := "UCQADpHK-8V8IiyspG0g708w"
+	spam := accountItem("hYB1qL1u0Rk", ch, 300)
+	spam.Title = "Captcha consent and unusual traffic"
+	page := accountPage(t, spam, accountItem("aqz-KE-bpKQ", ch, 600))
+	f := fakeInnerTube(t, map[string][]byte{"FEwhat_to_watch": page}, nil)
+	a := newAccountManager(accountStore(t), accountCookies(t))
+
+	n, st := a.refreshRecommended(context.Background(), time.Now(), true)
+	if st != stateWorking || n != 2 || f.requests() != 1 {
+		t.Fatalf("n=%d state=%s requests=%d, want 2 working 1", n, st, f.requests())
+	}
+	if a.blocked(time.Now()) {
+		t.Fatal("a video title containing a marker blocked the account")
+	}
+	if got := a.status(time.Now()).State; got != stateWorking {
+		t.Errorf("status = %s, want working", got)
+	}
+}
+
 func TestAccountNoCookieFile(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"FEwhat_to_watch": {}}, nil)
 	a := newAccountManager(accountStore(t), filepath.Join(t.TempDir(), "missing"))

@@ -125,10 +125,12 @@ func (a *accountManager) saveState(st accountState, msg string, now time.Time) {
 
 // responseState turns a browse response into an account state. accountStateOf already rejected
 // blocks, quota and sign-in prompts, so any other 2xx we served is working; whether it held any
-// cards is the caller's problem, because only the caller knows if it is about to replace a
-// non-empty cache.
-func responseState(status int, body []byte) accountState {
-	if st := accountStateOf(status, body, 0); st != stateUnavailable {
+// cards is the caller's problem, because only the caller knows what its page holds (video lockups,
+// channel cards) and whether an empty list would replace a non-empty cache. items is the count the
+// caller parsed: cards that parsed outrank the marker scan, because "captcha" and "consent" appear
+// in ordinary titles, and answering 0 here would park a working account in a 24 h hard stop.
+func responseState(status int, body []byte, items int) accountState {
+	if st := accountStateOf(status, body, items); st != stateUnavailable {
 		return st
 	}
 	if status >= 200 && status < 300 && !strings.Contains(string(body), `"signInEndpoint"`) {
@@ -156,7 +158,7 @@ func (a *accountManager) fetchPage(ctx context.Context, now time.Time, browseID,
 		return nil, "", stateUnavailable, err
 	}
 	items, cont, _ := walkBrowse(body)
-	st = responseState(status, body)
+	st = responseState(status, body, len(items))
 	if st == stateWorking && len(items) == 0 && current > 0 {
 		// Cards used to parse from this page and none do now: YouTube renamed its renderers. Keep
 		// the rows and say so instead of replacing Home with an empty shelf.
@@ -411,7 +413,7 @@ func (a *accountManager) importSubscriptions(ctx context.Context, now time.Time)
 		// The subscription grid holds channel cards, not video cards, so there is nothing for
 		// walkBrowse to return here - and one parse of an 8 MB page is enough.
 		ids, next := collectSubscriptions(body)
-		st = responseState(status, body)
+		st = responseState(status, body, len(ids))
 		if st != stateWorking {
 			a.saveState(st, stateMessage(st), now)
 			return report, st, nil
