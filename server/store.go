@@ -308,6 +308,24 @@ type historyEntry struct {
 	Position  float64 `json:"position"`
 }
 
+// countYTItems answers the account page's counts without reading every cached row.
+func (s *Store) countYTItems(kind string) int {
+	var n int
+	if s.db.QueryRow(`SELECT COUNT(*) FROM yt_items WHERE kind=?`, kind).Scan(&n) != nil {
+		return 0
+	}
+	return n
+}
+
+// playlistItemCount counts one playlist's entries without decoding them.
+func (s *Store) playlistItemCount(name string) int {
+	var n int
+	if s.db.QueryRow(`SELECT COUNT(*) FROM playlist_items i JOIN playlists p ON p.id=i.playlist_id WHERE p.name=?`, name).Scan(&n) != nil {
+		return 0
+	}
+	return n
+}
+
 // deleteHistory and clearHistory drop the resume rows; the watch events go through
 // deleteWatchEvents and clearWatchEvents, so both views of history clear together.
 func (s *Store) deleteHistory(videoID string) error {
