@@ -73,7 +73,10 @@ No Homebrew, no Docker, no cgo anywhere.
 
 ```sh
 cd web && npm install && npm run build && cd ..
-cd server && go run . -addr :8060 -db ../data/lantube.db -cache-mb 1500
+cd server && go run . -addr :8060 -db ../data/lantube.db -web ../web/dist -cache-mb 1500
+# or build once and run the binary from the app root:
+cd server && go build -o ../lantube-dev . && cd ..
+./lantube-dev -addr :8060 -db data/lantube.db -cache-mb 1500
 # open http://<your-LAN-ip>:8060 on a phone on the same Wi-Fi
 ```
 

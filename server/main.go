@@ -15,7 +15,9 @@ func main() {
 	addr := flag.String("addr", ":8060", "listen address")
 	dbPath := flag.String("db", "lantube.db", "SQLite database path")
 	cacheMB := flag.Int("cache-mb", 1500, "max disk cache for muxed videos, MB")
-	webDir := flag.String("web", "../web/dist", "frontend dist directory")
+	// The deployed layout is binary + web/ in one directory, so the default is relative to the app
+	// root; running from server/ (go run .) passes -web ../web/dist instead.
+	webDir := flag.String("web", "web/dist", "frontend dist directory, relative to the working directory")
 	flag.Parse()
 
 	videosDir = filepath.Join(filepath.Dir(*dbPath), "videos")
