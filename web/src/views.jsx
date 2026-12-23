@@ -18,9 +18,9 @@ const ICONS = {
   shield: <path d="M12 3.5 5 6.5v5.3c0 3.9 2.9 7.4 7 8.7 4.1-1.3 7-4.8 7-8.7V6.5z" />,
 }
 
-export function Icon({ name, filled }) {
+export function Icon({ name, filled, spin }) {
   return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" fill={filled ? 'currentColor' : 'none'}
+    <svg class={spin ? 'spin' : undefined} viewBox="0 0 24 24" aria-hidden="true" fill={filled ? 'currentColor' : 'none'}
       stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
       {ICONS[name]}
     </svg>
@@ -81,35 +81,174 @@ function Toast({ toast, onAction }) {
   )
 }
 
+export function AccountState({ status }) {
+  const [tried, setTried] = useState(null)
+  const [trying, setTrying] = useState(false)
+  const s = tried || status
+  if (!s || s.state === 'working') return null
+  const steps = <> Export cookies from a private window signed in to YouTube and save them as <code>{s.cookiePath}</code>.</>
+  const line = {
+    no_cookies: <>No cookie file yet.{steps}</>,
+    cookies_incomplete: <>The export missed the sign-in cookies.{steps}</>,
+    cookies_rejected: <>Cookies expired or rejected — export them again.{steps}</>,
+    blocked: <>YouTube is rate-limiting this account{
+      s.blockedUntil ? ` until ${new Date(s.blockedUntil * 1000).toLocaleString()}` : ''}.</>,
+    unavailable: <>YouTube changed something on their side, so recommendations are unavailable for now.</>,
+  }[s.state]
+  if (!line) return null
+  const tryAgain = async () => {
+    setTrying(true)
+    // /api/account/try answers with the /api/account body, so its result is the re-read
+    try { setTried(await sendJSON('/api/account/try', 'POST')) } catch { /* state line stays as shown */ }
+    setTrying(false)
+  }
+  return (
+    <p class="acct">
+      {line}
+      {s.state === 'blocked' && (
+        <button class="chip" onClick={tryAgain} disabled={trying}>{trying ? 'Trying' : 'Try again'}</button>
+      )}
+    </p>
+  )
+}
+
 export function Home() {
-  const [videos, setVideos] = useState(null)
-  const [cont, setCont] = useState([])
+  const [data, setData] = useState(null)
+  const [refreshing, setRefreshing] = useState(false)
   const [err, setErr] = useState('')
   const load = async () => {
     setErr('')
-    setVideos(null)
+    setData(null)
     try {
-      const [r, h] = await Promise.all([
-        getJSON('/api/recent'),
+      const [hist, rec, feed, acct] = await Promise.all([
         getJSON('/api/history').catch(() => ({ videos: [] })),
+        getJSON('/api/recommended'),
+        getJSON('/api/feed'),
+        getJSON('/api/account'),
       ])
-      setVideos(r.videos)
-      setCont(h.videos || [])
+      setData({ cont: hist.videos || [], rec, feed: feed.videos, acct })
     } catch (e) { setErr(e.message) }
   }
   useEffect(load, [])
+  const refreshRecs = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      const rec = await getJSON('/api/recommended?fresh=1')
+      setData(d => ({ ...d, rec }))
+    } catch (e) { setErr(e.message) }
+    setRefreshing(false)
+  }
   return (
     <>
-      {cont.length > 0 && <>
-        <h2>Continue watching</h2>
-        {cont.map(v => <VideoCard key={v.id} v={{ ...v, viewCount: 0 }} resume={v.position} />)}
-      </>}
-      <h2>Recently watched</h2>
       {err && <ErrorBox msg={err} onRetry={load} />}
-      {!err && videos === null && <SkeletonList />}
-      {videos !== null && (videos.length
-        ? videos.map(v => <VideoCard key={v.id} v={v} />)
-        : <p class="empty">Nothing yet. Search for something to watch.</p>)}
+      {!err && data === null && <SkeletonList rows={6} />}
+      {data !== null && (
+        <>
+          {data.cont.length > 0 && <>
+            <div class="sect-head">
+              <h2>Continue watching</h2>
+              <a class="chip" href="#/history">History</a>
+            </div>
+            {data.cont.map(v => <VideoCard key={v.id} v={{ ...v, viewCount: 0 }} resume={v.position} />)}
+          </>}
+
+          <div class="sect-head">
+            <h2>Recommended for you</h2>
+            <button class="chip row" onClick={refreshRecs} disabled={refreshing}>
+              <Icon name="refresh" spin={refreshing} />{refreshing ? 'Refreshing' : 'Refresh'}
+            </button>
+          </div>
+          <AccountState status={data.acct} />
+          {data.rec.videos.length
+            ? data.rec.videos.map(v => <VideoCard key={v.id} v={v} />)
+            : <p class="empty">Nothing cached yet.</p>}
+
+          <h2>From your subscriptions</h2>
+          {data.feed.length
+            ? data.feed.map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)
+            : <p class="empty">Your feed is empty. Add a channel in Library.</p>}
+        </>
+      )}
+    </>
+  )
+}
+
+export function History() {
+  const [data, setData] = useState(null)
+  const [err, setErr] = useState('')
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const load = async () => {
+    setErr('')
+    setData(null)
+    try { setData(await getJSON('/api/history')) } catch (e) { setErr(e.message) }
+  }
+  useEffect(load, [])
+  const remove = async (videoId) => {
+    try {
+      await sendJSON(`/api/history/${videoId}`, 'DELETE')
+      setData(d => ({
+        ...d,
+        groups: d.groups
+          .map(g => ({ ...g, events: g.events.filter(e => e.videoId !== videoId) }))
+          .filter(g => g.events.length > 0),
+      }))
+    } catch (e) { setErr(e.message) }
+  }
+  const clearAll = async () => {
+    setBusy(true)
+    setConfirm(false)
+    try {
+      await sendJSON('/api/history', 'DELETE')
+      setData(d => ({ ...d, videos: [], events: [], groups: [] }))
+    } catch (e) { setErr(e.message) }
+    setBusy(false)
+  }
+  return (
+    <>
+      <h2>History</h2>
+      {err && <ErrorBox msg={err} onRetry={load} />}
+      {!err && data === null && <SkeletonList rows={5} />}
+      {data !== null && (
+        <>
+          {data.groups.map(g => (
+            <section key={g.label}>
+              <h3>{g.label}</h3>
+              {g.events.map(e => (
+                <div class="prow" key={e.id}>
+                  <div class="hrow">
+                    <VideoCard v={{ ...e, id: e.videoId }} resume={e.position} />
+                    <small class="rowsub">watched to {fmtDur(e.position)}{
+                      e.duration > 0 ? ` / ${fmtDur(e.duration)}` : ''}</small>
+                  </div>
+                  <button aria-label={`Remove ${e.title} from history`}
+                    onClick={() => remove(e.videoId)}><Icon name="x" /></button>
+                </div>
+              ))}
+            </section>
+          ))}
+          {data.groups.length === 0 && data.fromYouTube.length === 0 &&
+            <p class="empty">Nothing watched yet on this device.</p>}
+
+          <h2>From YouTube</h2>
+          {data.fromYouTube.length ? data.fromYouTube.map(v => v.group ? (
+            <div class="hrow" key={v.id}>
+              <VideoCard v={v} />
+              <small class="rowsub">{v.group}</small>
+            </div>
+          ) : <VideoCard key={v.id} v={v} />) : <p class="empty">Nothing from your YouTube account yet.</p>}
+
+          {data.groups.length > 0 && (
+            <div class="hist-actions">
+              {confirm ? <>
+                <button class="chip" onClick={clearAll} disabled={busy}>Confirm clear</button>
+                <button class="chip" onClick={() => setConfirm(false)} disabled={busy}>Cancel</button>
+              </> : <button class="chip" onClick={() => setConfirm(true)}>Clear LanTube history</button>}
+            </div>
+          )}
+        </>
+      )}
     </>
   )
 }
@@ -219,6 +358,11 @@ export function Library() {
       {feed !== null && (feed.length
         ? feed.map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)
         : <p class="empty">Your feed is empty. Add a channel above.</p>)}
+
+      <div class="sect-head">
+        <h2>Watch history</h2>
+        <a class="chip" href="#/history">Open</a>
+      </div>
 
       <h2>Playlists</h2>
       {lists !== null && lists.map(p => (

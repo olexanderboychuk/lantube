@@ -288,3 +288,16 @@ section > h3 .count{font:12px/16px var(--mono);color:var(--mut);font-variant-num
 .prow a{flex:1;min-width:0}
 .prow button{min-width:40px;min-height:40px;padding:9px;border-radius:50%;color:var(--mut)}
 .prow button svg{width:18px;height:18px}
+
+/* home sections, history rows, account state */
+.spin{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+.chip:disabled{opacity:.55}
+.acct{padding:0 var(--pad) 16px;color:var(--ink2);font-size:13px;line-height:20px}
+.acct code{font:12px/18px var(--mono);word-break:break-all}
+.acct .chip{display:grid;margin-top:8px}
+.hrow{flex:1;min-width:0}
+.hrow a.v{padding-bottom:4px}
+.rowsub{display:block;padding:0 var(--pad) 20px;color:var(--mut);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}
+.hist-actions{display:flex;flex-wrap:wrap;gap:8px;padding:8px var(--pad) 4px}
