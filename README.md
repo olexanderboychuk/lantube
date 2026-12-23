@@ -52,7 +52,8 @@ flowchart LR
 |---|---|
 | Playback | HLS streaming (1080p ladder, capped per quality chip), 360p whole-file fallback, resume position |
 | SponsorBlock | segment marks, auto-skip / ask / off per category, Undo toast |
-| Library | subscriptions feed (channel RSS), channel pages, Watch later, search (ytsearch15) |
+| Browsing | Home shelves (continue watching, new from subscriptions from channel RSS), channel pages, search (ytsearch15) |
+| Library tab | watch history, playlists as covers (Watch later, Liked videos) that open on their own page, subscriptions with import |
 | YouTube account (optional) | recommendations on Home, real watch history, Liked videos, subscription import; cookies for those screens only, fetched on demand |
 | UI | dark / light / system theme, mobile-first layout, installable PWA (iPhone + Android) |
 | Server-side safety | ID validation everywhere, no shell-built commands, LAN-only, one extraction at a time |
@@ -183,13 +184,12 @@ curl -s localhost:8060/api/account | head -c 120                                
 | `GET /api/hls/{id}?quality=` | rewritten HLS master (variant cap, iPhone-safe codecs) |
 | `GET /api/gp/{token}` | media proxy for manifest children; YouTube URLs never reach the client |
 | `GET /api/search?q=` | `ytsearch15`, cached 30 min |
-| `GET /api/recent` | continue-watching / last 20 cached videos |
 | `GET, PUT /api/history` | resume rows + watch sessions grouped by day |
 | `DELETE /api/history`, `DELETE /api/history/{id}` | clear one video's history, or all of it |
 | `GET, POST /api/subscriptions`, `DELETE /api/subscriptions/{channelId}` | subscribe; accepts UC id, `@handle` or channel URL |
 | `GET /api/feed?refresh=1` | merged subscription feed (30 min per-channel cache; refresh refreshes up to 6 stale channels) |
 | `GET /api/channels/{channelId}` | channel page data (≤30 recent videos) |
-| `GET, POST /api/playlists`, `DELETE /api/playlists/{id}/{videoId}` | saved videos (default list: Watch later) |
+| `GET, POST /api/playlists`, `DELETE /api/playlists/{id}/{videoId}` | saved videos (default list: Watch later); every list opens as a page at `#/playlist/{id}` |
 | `GET /api/account` | account state + cached counts; never touches the network |
 | `GET /api/recommended?fresh=1` | cached recommendations (`fresh=1` re-fetches) |
 | `GET /api/youtube/history?fresh=1` | cached YouTube watch history (`fresh=1` re-fetches) |
@@ -221,7 +221,7 @@ curl -s localhost:8060/api/account | head -c 120                                
 | *Cookies expired or rejected* | YouTube rotated the session: export again from a private window. Cached rows stay on screen |
 | *YouTube is rate-limiting this account* | bot check → no logged-in request for 24 h, cached rows only; *Try again* in Settings lifts it early |
 | Recommendations or history look stale | expected: account screens fetch only when you press Refresh |
-| *Sync Liked videos* says the playlist is yours | you made your own list named "Liked videos": remove its videos in Library and press Sync again — an empty list is safe to take over, a full one is never rewritten |
+| *Sync Liked* says the playlist is yours | you made your own list named "Liked videos": open it in Library, remove its videos, press Sync again — an empty list is safe to take over, a full one is never rewritten |
 
 ## Repository info (GitHub About box)
 

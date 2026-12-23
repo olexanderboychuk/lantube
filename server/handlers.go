@@ -148,17 +148,6 @@ func handleSearch(store *Store) http.HandlerFunc {
 	}
 }
 
-func handleRecent(store *Store) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		videos := store.recentVideos(20)
-		if videos == nil {
-			videos = []searchEntry{}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"videos": videos})
-	}
-}
-
 // PUT /api/history {"id": "...", "position": 123.4}
 func handleHistoryPut(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

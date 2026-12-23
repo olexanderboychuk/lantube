@@ -58,7 +58,6 @@ func newMuxWith(store *Store, a *accountManager) *http.ServeMux {
 	mux.HandleFunc("GET /api/hls/{id}", handleHls(store))
 	mux.HandleFunc("GET /api/gp/{token}", handleGP())
 	mux.HandleFunc("GET /api/search", handleSearch(store))
-	mux.HandleFunc("GET /api/recent", handleRecent(store))
 	mux.HandleFunc("GET /api/history", handleHistoryGet(store))
 	mux.HandleFunc("PUT /api/history", handleHistoryPut(store))
 	mux.HandleFunc("DELETE /api/history", handleHistoryDelete(store))

@@ -126,26 +126,3 @@ func TestSearchFailure502(t *testing.T) {
 		t.Fatalf("status = %d, want 502", w.Code)
 	}
 }
-
-func TestRecentEndpoint(t *testing.T) {
-	store := newTestStore(t)
-	setupFake(t, []byte("x"), nil, testID)
-	r := httptest.NewRequest(http.MethodGet, "/api/stream/"+testID, nil)
-	w := httptest.NewRecorder()
-	newMux(store).ServeHTTP(w, r) // plays => cached in videos table
-	if w.Code != http.StatusOK {
-		t.Fatalf("stream status %d", w.Code)
-	}
-	r = httptest.NewRequest(http.MethodGet, "/api/recent", nil)
-	w = httptest.NewRecorder()
-	newMux(store).ServeHTTP(w, r)
-	var out struct {
-		Videos []searchEntry `json:"videos"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Videos) != 1 || out.Videos[0].ID != testID || out.Videos[0].Title != "fake title" {
-		t.Fatalf("recent = %+v", out.Videos)
-	}
-}

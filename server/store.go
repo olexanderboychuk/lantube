@@ -260,30 +260,6 @@ func (s *Store) cachedVideo(id string) (ytInfo, string, bool) {
 	return info, path, true
 }
 
-func (s *Store) recentVideos(limit int) []searchEntry {
-	rows, err := s.db.Query(`SELECT metadata FROM videos ORDER BY fetched_at DESC LIMIT ?`, limit)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []searchEntry
-	for rows.Next() {
-		var meta []byte
-		if rows.Scan(&meta) != nil {
-			continue
-		}
-		var info ytInfo
-		if json.Unmarshal(meta, &info) != nil || info.ID == "" {
-			continue
-		}
-		out = append(out, searchEntry{
-			ID: info.ID, Title: info.Title, Channel: info.Channel,
-			Duration: info.Duration, ViewCount: info.ViewCount, Thumbnail: info.Thumbnail,
-		})
-	}
-	return out
-}
-
 func (s *Store) putSearch(q string, results []searchEntry, fetchedAt time.Time) error {
 	b, err := json.Marshal(results)
 	if err != nil {
@@ -388,6 +364,11 @@ func (s *Store) continueWatching(limit int) []historyEntry {
 		}
 		var info ytInfo
 		if json.Unmarshal(meta, &info) != nil || info.ID == "" {
+			continue
+		}
+		// Watched to the end is over: the row stays for History, but there is nothing left to
+		// resume here. Same rule as recommendations, so both screens agree on what is finished.
+		if isFinished(pos, info.Duration) {
 			continue
 		}
 		out = append(out, historyEntry{

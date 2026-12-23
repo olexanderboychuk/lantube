@@ -239,3 +239,20 @@
   watching the same video advance one row (it only feeds the recommendation filter); a page that
   parses to zero cards still gets the whole-body bot-marker scan, so an all-Shorts Home page with a
   title containing "captcha" would still trip the 24 h stop — bounded by *Try again*.
+
+## Home and Library shaped like the official app (2026-12-23)
+
+- **Sideways shelves carry the rows with more content than fits** (`Shelf` in `views.jsx`, `.shelf`
+  in `styles.css`): a card is ~62 % of the screen so the next one is cut and the row reads as
+  scrollable, and scroll-snap stops mid-card instead of between two half-cards. Continue watching
+  (≤10) and New from subscriptions (≤12) are shelves on Home; the recommendation feed stays a
+  vertical list, which is also what the official app's Home does.
+- **The Library tab is YouTube's You tab**: History shelf, then Playlists as covers, then
+  Subscriptions with the import button and the add-channel form. The subscription feed is no longer
+  duplicated there — it lives on Home, with its own Refresh in the shelf header.
+- **Each playlist opens as its own page** (`#/playlist/{id}`): a cover only says which list it is.
+  The remove buttons still follow `playlists.synced`, not the name.
+- **Continue watching drops finished rows** through the existing `isFinished` (95 %) rule, so the
+  resume shelf and the recommendation filter agree on what "watched" means; the 3-hour sleep video
+  stored at exactly 100 % was the visible symptom. `GET /api/recent` and `Store.recentVideos` went
+  with it — no screen had called them since Home started reading `/api/history`.

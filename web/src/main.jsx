@@ -1,6 +1,6 @@
 import { render } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { Home, Search, Watch, Library, History, ChannelPage, SettingsDialog, Icon } from './views.jsx'
+import { Home, Search, Watch, Library, History, PlaylistPage, ChannelPage, SettingsDialog, Icon } from './views.jsx'
 import { savedTheme, applyTheme } from './api.js'
 import './styles.css'
 
@@ -15,6 +15,8 @@ function parseRoute() {
   if (m) return { name: 'watch', id: m[1] }
   const c = h.match(/^#\/channel\/(UC[A-Za-z0-9_-]{22})$/)
   if (c) return { name: 'channel', id: c[1] }
+  const p = h.match(/^#\/playlist\/(\d+)$/)
+  if (p) return { name: 'playlist', id: p[1] }
   if (h.startsWith('#/search')) return { name: 'search' }
   if (h.startsWith('#/library')) return { name: 'library' }
   if (h.startsWith('#/history')) return { name: 'history' }
@@ -42,6 +44,9 @@ function App() {
           {route.name === 'watch' && (
             <a class="iconbtn" href="#/" aria-label="Back to Home"><Icon name="back" /></a>
           )}
+          {route.name === 'playlist' && (
+            <a class="iconbtn" href="#/library" aria-label="Back to Library"><Icon name="back" /></a>
+          )}
           <button class="iconbtn" aria-label="SponsorBlock settings"
             onClick={() => dlgRef.current?.showModal()}><Icon name="settings" /></button>
         </div>
@@ -51,6 +56,7 @@ function App() {
         {route.name === 'search' && <Search />}
         {route.name === 'library' && <Library />}
         {route.name === 'history' && <History />}
+        {route.name === 'playlist' && <PlaylistPage key={route.id} id={route.id} />}
         {route.name === 'channel' && <ChannelPage key={route.id} id={route.id} />}
         {route.name === 'watch' && <Watch key={route.id} id={route.id} />}
       </main>

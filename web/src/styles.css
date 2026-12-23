@@ -310,3 +310,28 @@ dialog .acct{padding:0 0 8px}
 }
 .acct-rows code{font:12px/18px var(--mono);word-break:break-all}
 .warn{color:var(--err);font-size:12px;line-height:18px}
+/* shelves: sideways rows of cards, the way the official app carries Continue watching, History
+   and Playlists; the last visible card is cut on purpose so the row reads as scrollable */
+.shelf{
+  display:flex;gap:12px;overflow-x:auto;padding:0 var(--pad) 20px;
+  overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none
+}
+.shelf::-webkit-scrollbar{display:none}
+.shelf>a.v{flex:0 0 62%;max-width:280px;padding:0 0 14px;scroll-snap-align:start}
+.shelf>a.pl{flex:0 0 44%;max-width:190px;padding:0 0 14px;scroll-snap-align:start;color:inherit;text-decoration:none}
+.pl .cover{
+  position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;
+  border-radius:12px;background:var(--surface);color:var(--mut)
+}
+.pl .cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pl .cover svg{width:34px;height:34px}
+.pl .cover .cnt{
+  position:absolute;right:0;bottom:0;padding:2px 8px;border-top-left-radius:8px;
+  background:rgba(0,0,0,.8);color:#fff;font-size:12px;font-variant-numeric:tabular-nums
+}
+.pl strong{
+  display:-webkit-box;overflow:hidden;padding-top:8px;font-size:14px;font-weight:500;
+  line-height:20px;-webkit-line-clamp:1;-webkit-box-orient:vertical
+}
+.pl small{display:block;color:var(--mut);font-size:12px;line-height:18px}
+@media (prefers-reduced-motion:reduce){.shelf{scroll-behavior:auto}}

@@ -130,6 +130,7 @@ export function AccountState({ status }) {
 export function Home() {
   const [data, setData] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [feedBusy, setFeedBusy] = useState(false)
   const [err, setErr] = useState('')
   const load = async () => {
     setErr('')
@@ -160,19 +161,26 @@ export function Home() {
     } catch { /* the line stays as shown */ }
     setRefreshing(false)
   }
+  const refreshFeed = async () => {
+    if (feedBusy) return
+    setFeedBusy(true)
+    try {
+      const feed = await getJSON('/api/feed?refresh=1')
+      setData(d => ({ ...d, feed: feed.videos }))
+    } catch (e) { setErr(e.message) }
+    setFeedBusy(false)
+  }
   return (
     <>
       {err && <ErrorBox msg={err} onRetry={load} />}
       {!err && data === null && <SkeletonList rows={6} />}
       {data !== null && (
         <>
-          {data.cont.length > 0 && <>
-            <div class="sect-head">
-              <h2>Continue watching</h2>
-              <a class="chip" href="#/history">History</a>
-            </div>
-            {data.cont.map(v => <VideoCard key={v.id} v={{ ...v, viewCount: 0 }} resume={v.position} />)}
-          </>}
+          {data.cont.length > 0 && (
+            <Shelf title="Continue watching" more={<a class="chip" href="#/history">History</a>}>
+              {data.cont.slice(0, 10).map(v => <VideoCard key={v.id} v={{ ...v, viewCount: 0 }} resume={v.position} />)}
+            </Shelf>
+          )}
 
           <div class="sect-head">
             <h2>Recommended for you</h2>
@@ -185,10 +193,13 @@ export function Home() {
             ? data.rec.videos.map(v => <VideoCard key={v.id} v={v} />)
             : <p class="empty">Nothing cached yet.</p>}
 
-          <h2>From your subscriptions</h2>
-          {data.feed.length
-            ? data.feed.map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)
-            : <p class="empty">Your feed is empty. Add a channel in Library.</p>}
+          <Shelf title="New from subscriptions" more={
+            <button class="chip row" onClick={refreshFeed} disabled={feedBusy}>
+              <Icon name="refresh" spin={feedBusy} />{feedBusy ? 'Refreshing' : 'Refresh'}
+            </button>}
+            empty={data.feed.length ? null : 'Your feed is empty. Add a channel in Library.'}>
+            {data.feed.slice(0, 12).map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)}
+          </Shelf>
         </>
       )}
     </>
@@ -341,34 +352,53 @@ export function Search() {
   )
 }
 
+// A sideways row of cards under a title, the way the official app carries Continue watching and
+// Playlists: ~62 % of the screen wide so the next card teases, and nothing to scroll by accident.
+function Shelf({ title, more, empty, children }) {
+  return (
+    <>
+      <div class="sect-head">
+        <h2>{title}</h2>
+        {more}
+      </div>
+      {empty ? <p class="empty">{empty}</p> : <div class="shelf">{children}</div>}
+    </>
+  )
+}
+
 function initial(s) {
   return ((s || '?').trim().charAt(0) || '?').toUpperCase()
 }
 
 export function Library() {
   const [subs, setSubs] = useState(null)
-  const [feed, setFeed] = useState(null)
+  const [hist, setHist] = useState(null)
   const [lists, setLists] = useState(null)
+  // Only read to show the account's own copy under Playlists when the account is not working.
+  const [acct, setAcct] = useState(null)
   const [err, setErr] = useState('')
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [acctBusy, setAcctBusy] = useState('')
   const [toast, setToast] = useToast()
 
-  const load = async (refresh = false) => {
+  const load = async () => {
     setErr('')
     try {
-      const [s, f, p] = await Promise.all([
+      const [s, h, p] = await Promise.all([
         getJSON('/api/subscriptions'),
-        getJSON('/api/feed' + (refresh ? '?refresh=1' : '')),
+        getJSON('/api/history'),
         getJSON('/api/playlists'),
       ])
       setSubs(s.channels)
-      setFeed(f.videos)
+      setHist(h)
       setLists(p.playlists)
     } catch (e) { setErr(e.message) }
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => {
+    load()
+    getJSON('/api/account').then(setAcct, () => {})
+  }, [])
 
   // A non-working account POST comes back without the cookie path, so its toast re-reads the
   // status row to show the same copy Settings shows.
@@ -409,22 +439,40 @@ export function Library() {
     setBusy(false)
   }
 
+  const recent = hist ? hist.groups.flatMap(g => g.events).slice(0, 10) : []
   return (
     <>
+      {err && <ErrorBox msg={err} onRetry={load} />}
+      {subs === null && !err && <SkeletonList rows={2} />}
+
+      <Shelf title="History" more={<a class="chip" href="#/history">Open</a>}
+        empty={hist && !recent.length ? 'Nothing watched yet on this device.' : null}>
+        {recent.map(e => <VideoCard key={e.id} v={{ ...e, id: e.videoId }} resume={e.position} />)}
+      </Shelf>
+
+      <Shelf title="Playlists" more={
+        <button class="chip row" onClick={syncLiked} disabled={!!acctBusy}>
+          <Icon name="refresh" spin={acctBusy === 'liked'} />{acctBusy === 'liked' ? 'Syncing' : 'Sync Liked'}
+        </button>}>
+        {lists && lists.map(p => (
+          <a class="pl" key={p.id} href={`#/playlist/${p.id}`}>
+            <span class="cover">
+              {p.items.length ? <img src={p.items[0].thumbnail} alt="" loading="lazy" /> : <Icon name="play" />}
+              <span class="cnt">{p.items.length}</span>
+            </span>
+            <strong>{p.name}</strong>
+            <small>{p.synced ? 'From your YouTube account' : 'Saved from the watch page'}</small>
+          </a>
+        ))}
+      </Shelf>
+      {acct && <AccountState status={acct} />}
+
       <div class="sect-head">
         <h2>Subscriptions</h2>
         <button class="chip" onClick={importSubs} disabled={!!acctBusy}>
-          {acctBusy === 'import' ? 'Importing' : 'Import my subscriptions'}
+          {acctBusy === 'import' ? 'Importing' : 'Import from YouTube'}
         </button>
       </div>
-      <form class="addform" onSubmit={addSub}>
-        <input value={input} onInput={e => setInput(e.target.value)}
-          placeholder="Channel link or @name" aria-label="Channel to add" autocomplete="off" />
-        <button class="btn" type="submit" disabled={busy}>{busy ? 'Adding' : 'Add'}</button>
-      </form>
-      <p class="hint">Accepts a channel link, an @name or a UC… id</p>
-      {err && <ErrorBox msg={err} onRetry={() => load()} />}
-      {subs === null && !err && <SkeletonList rows={2} />}
       {subs !== null && (subs.length > 0 && (
         <div class="subs">
           {subs.map(s => (
@@ -435,53 +483,55 @@ export function Library() {
           ))}
         </div>
       ))}
-
-      <div class="sect-head">
-        <h2>Feed</h2>
-        <button class="chip row" onClick={() => load(true)}><Icon name="refresh" />Refresh</button>
-      </div>
-      {feed !== null && (feed.length
-        ? feed.map(v => <VideoCard key={`${v.channel}-${v.id}`} v={v} />)
-        : <p class="empty">Your feed is empty. Add a channel above.</p>)}
-
-      <div class="sect-head">
-        <h2>Watch history</h2>
-        <a class="chip" href="#/history">Open</a>
-      </div>
-
-      <div class="sect-head">
-        <h2>Playlists</h2>
-        <button class="chip row" onClick={syncLiked} disabled={!!acctBusy}>
-          <Icon name="refresh" spin={acctBusy === 'liked'} />{acctBusy === 'liked' ? 'Syncing' : 'Sync Liked videos'}
-        </button>
-      </div>
-      {lists !== null && lists.map(p => {
-        // Ownership, not the name: a list the user made and called "Liked videos" keeps its remove
-        // buttons, so the sync's "remove its videos first" is something they can actually do.
-        const liked = p.synced
-        return (
-          <section key={p.id}>
-            <h3>{p.name}<span class="count">{p.items.length}</span>{
-              liked && <small>synced from YouTube</small>}</h3>
-            {p.items.length ? p.items.map(v => (
-              <div class="prow" key={v.id}>
-                <VideoCard v={v} />
-                {!liked && (
-                  <button aria-label={`Remove ${v.title} from ${p.name}`}
-                    onClick={async () => {
-                      try {
-                        await sendJSON(`/api/playlists/${p.id}/${v.id}`, 'DELETE')
-                        await load()
-                      } catch (e) { setErr(e.message) }
-                    }}><Icon name="x" /></button>
-                )}
-              </div>
-            )) : <p class="empty">{liked ? 'Nothing liked yet.'
-              : 'Save videos from the watch page and they land in Watch later.'}</p>}
-          </section>
-        )
-      })}
+      <form class="addform" onSubmit={addSub}>
+        <input value={input} onInput={e => setInput(e.target.value)}
+          placeholder="Channel link or @name" aria-label="Channel to add" autocomplete="off" />
+        <button class="btn" type="submit" disabled={busy}>{busy ? 'Adding' : 'Add'}</button>
+      </form>
+      <p class="hint">Accepts a channel link, an @name or a UC… id. Their new videos land on Home.</p>
       <Toast toast={toast} />
+    </>
+  )
+}
+
+export function PlaylistPage({ id }) {
+  const [list, setList] = useState(null)
+  const [err, setErr] = useState('')
+  const load = async () => {
+    setErr('')
+    try {
+      const j = await getJSON('/api/playlists')
+      setList(j.playlists.find(p => String(p.id) === String(id)) || false)
+    } catch (e) { setErr(e.message); setList(false) }
+  }
+  useEffect(load, [id])
+  const remove = async (videoId) => {
+    try {
+      await sendJSON(`/api/playlists/${id}/${videoId}`, 'DELETE')
+      await load()
+    } catch (e) { setErr(e.message) }
+  }
+  if (err) return <ErrorBox msg={err} onRetry={load} />
+  if (list === null) return <SkeletonList rows={4} />
+  if (!list) return <p class="empty">No such playlist.</p>
+  return (
+    <>
+      <h2 class="vtitle">{list.name}</h2>
+      <p class="stats">{list.items.length} video{list.items.length === 1 ? '' : 's'}{
+        list.synced ? ' · from your YouTube account' : ''}</p>
+      {list.items.length ? list.items.map(v => (
+        <div class="prow" key={v.id}>
+          <VideoCard v={v} />
+          {/* Ownership, not the name: a list the user made and called "Liked videos" keeps its
+              remove buttons, so the sync's "remove its videos first" stays doable. */}
+          {!list.synced && (
+            <button aria-label={`Remove ${v.title} from ${list.name}`}
+              onClick={() => remove(v.id)}><Icon name="x" /></button>
+          )}
+        </div>
+      )) : <p class="empty">{list.synced
+        ? 'Nothing liked yet. Press Sync Liked in Library.'
+        : 'Save videos from the watch page and they land here.'}</p>}
     </>
   )
 }

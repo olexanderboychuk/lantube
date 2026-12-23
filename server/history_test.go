@@ -58,6 +58,7 @@ func TestContinueWatchingOrderAndShape(t *testing.T) {
 	now := time.Now()
 	seedVideo(t, store, testID, "Older video", now)
 	seedVideo(t, store, "AAAAAAAAAAA", "Newer video", now)
+	seedVideo(t, store, "BBBBBBBBBBB", "Finished video", now)
 	if code := putHistory(t, store, `{"id":"`+testID+`","position":10}`); code != 204 {
 		t.Fatal(code)
 	}
@@ -65,6 +66,9 @@ func TestContinueWatchingOrderAndShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code := putHistory(t, store, `{"id":"AAAAAAAAAAA","position":55.5}`); code != 204 {
+		t.Fatal(code)
+	}
+	if code := putHistory(t, store, `{"id":"BBBBBBBBBBB","position":99}`); code != 204 {
 		t.Fatal(code)
 	}
 	r := httptest.NewRequest(http.MethodGet, "/api/history", nil)
@@ -76,8 +80,9 @@ func TestContinueWatchingOrderAndShape(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &body) != nil {
 		t.Fatalf("bad json: %s", w.Body.String())
 	}
+	// The third row is seeded 99/100: finished, so it belongs to History, not to resume.
 	if len(body.Videos) != 2 {
-		t.Fatalf("videos = %+v, want 2", body.Videos)
+		t.Fatalf("videos = %+v, want 2 (the 99%% row must drop out)", body.Videos)
 	}
 	first, second := body.Videos[0], body.Videos[1]
 	if first.ID != "AAAAAAAAAAA" || first.Title != "Newer video" || first.Position != 55.5 || first.Duration != 100 {
@@ -177,17 +182,18 @@ func TestHistoryGroupsAndReloadSplit(t *testing.T) {
 		t.Fatalf("events = %+v, want one session at position 20", events)
 	}
 	*at = at.Add(watchSessionGap*time.Second + time.Second) // watchSessionGap counts seconds
-	if code := putHistory(t, store, `{"id":"`+testID+`","position":2120}`); code != http.StatusNoContent {
+	// 80 of the seeded 100 s: the session goes on, so resume keeps its position
+	if code := putHistory(t, store, `{"id":"`+testID+`","position":80}`); code != http.StatusNoContent {
 		t.Fatalf("second session: status %d", code)
 	}
 	body := getHistory(t, store)
 	if len(body.Groups) != 1 || body.Groups[0].Label != "Today" {
 		t.Fatalf("groups = %+v, want a single Today group", body.Groups)
 	}
-	if got := body.Groups[0].Events; len(got) != 2 || got[0].Position != 2120 || got[1].Position != 20 {
+	if got := body.Groups[0].Events; len(got) != 2 || got[0].Position != 80 || got[1].Position != 20 {
 		t.Fatalf("Today events = %+v, want the two sessions newest first", got)
 	}
-	if len(body.Videos) != 1 || body.Videos[0].Position != 2120 {
+	if len(body.Videos) != 1 || body.Videos[0].Position != 80 {
 		t.Fatalf("resume list = %+v, want the last put position", body.Videos)
 	}
 }
