@@ -161,11 +161,11 @@
 - Icons: generated once with a pure-Python PNG writer (no image dependency added); apple-touch
   variant is corner-less/opaque because iOS composites transparent apple-touch icons on black.
 - Caddy 2.11.9 official binary in `tools/` (gitignored), config in `deploy/Caddyfile`:
-  `tls internal`, explicit `https://localhost|127.0.0.1|192.0.2.10:8443`.
+  `tls internal`, explicit `https://localhost|127.0.0.1|{$LAN_IP}:8443`.
   Gotcha: `auto_https off` also disables certificate management (handshake "internal error");
   the correct setting is `auto_https disable_redirects` — no :80 bind (unprivileged), certs
   managed for the named hosts. Caddy's local CA issues IP-SAN certs (verified: curl
-  --cacert root.crt → HTTP/2 200 on 192.0.2.10). Range/206 and HLS master pass through unchanged.
+  --cacert root.crt → HTTP/2 200 on the LAN IP). Range/206 and HLS master pass through unchanged.
 - Caddy's automatic system-trust install needs sudo and is left failing harmlessly; phones get
   the root cert by downloading `/caddy-root.crt` from the plain-HTTP origin (README has steps).
   iPhone A2HS install requires the HTTPS origin; Android works on http too but use https for consistency.

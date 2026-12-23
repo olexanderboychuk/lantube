@@ -8,8 +8,13 @@ History shows what you watched on other devices, and Liked videos sync in. One G
 yt-dlp, fronted by Caddy HTTPS. No Docker, no cloud, no sign-in — nothing leaves your LAN except
 the video requests themselves.
 
-> Note: unofficial YouTube clients violate YouTube's Terms of Service. Keep this private,
-> LAN-only, and never expose it to the internet.
+> **Keep this on your LAN.** The server has no authentication at all: any device that can reach
+> port 8443 can watch, search and delete in your library, and — if you linked a cookie file — read
+> and like videos on your real YouTube account. Never port-forward it or put it behind a public
+> reverse proxy.
+>
+> Note: unofficial YouTube clients violate YouTube's Terms of Service. Keep this private and
+> LAN-only.
 
 ## Why LanTube
 
@@ -90,11 +95,11 @@ Plain HTTP works for everything except the iPhone "Add to Home Screen" install, 
 secure origin. Caddy provides LAN HTTPS with its own certificate authority:
 
 ```sh
-./tools/caddy run --config deploy/Caddyfile     # https://<LAN-ip>:8443  ->  127.0.0.1:8060
+LAN_IP=<LAN-ip> ./tools/caddy run --config deploy/Caddyfile   # https://<LAN-ip>:8443 -> 127.0.0.1:8060
 ```
 
-`deploy/Caddyfile` lists the exact hostnames it serves (`localhost`, `127.0.0.1`, the LAN IP)
-— edit the IP if yours differs, then restart Caddy.
+`deploy/Caddyfile` serves `localhost`, `127.0.0.1` and the address in `$LAN_IP`; set that variable
+(or edit the file's default) if you prefer, then restart Caddy.
 
 **1. Trust the CA (once per phone).** Download `http://<LAN-ip>:8060/caddy-root.crt`, then:
 
