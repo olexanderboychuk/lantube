@@ -68,6 +68,7 @@ const ICONS = {
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m20 20-4.8-4.8" /></>,
   library: <><path d="M4 6.5h11M4 11.5h11M4 16.5h7" /><path d="M16.5 13.5 21 16.5l-4.5 3z" /></>,
   x: <path d="m6 6 12 12M18 6 6 18" />,
+  audio: <><path d="M20.5 11.5a7.5 7.5 0 0 1-10.9 6.7L4.5 20l1.9-5A7.5 7.5 0 1 1 20.5 11.5z" /><path d="M9.2 10.2v2.6M12 8.6v5.8M14.8 10.2v2.6" /></>,
   pause: <path d="M9.5 6.5v11M14.5 6.5v11" stroke-width="2" />,
   rw10: <><path d="M10 5.5 5.5 10l4.5 4.5" /><path d="M5.5 10h9.5a5 5 0 1 1-5 5" /><text x="12.3" y="13.6" font-size="7.5" font-weight="600" text-anchor="middle" fill="currentColor" stroke="none">10</text></>,
   fw10: <><path d="M14 5.5 18.5 10 14 14.5" /><path d="M18.5 10H9a5 5 0 1 0 5 5" /><text x="11.7" y="13.6" font-size="7.5" font-weight="600" text-anchor="middle" fill="currentColor" stroke="none">10</text></>,
@@ -671,18 +672,22 @@ export function Watch({ id }) {
   const [busy, setBusy] = useState(false)
   const [alang, setAlang] = useState(savedAudioLang())
   const [alangs, setAlangs] = useState([]) // hls.js audio renditions, deduped by language
-  const [menu, setMenu] = useState(false) // in-player settings popover
+  const [pop, setPop] = useState(null) // open control-row popover: 'q' | 'a' | 's'
   // custom player chrome
   const [playing, setPlaying] = useState(false)
   const [ctl, setCtl] = useState(true)
   const [waiting, setWaiting] = useState(false)
   const [rate, setRate] = useState(1)
   const [muted, setMuted] = useState(false)
+  const [vol, setVol] = useState(1)
   const [fs, setFs] = useState(false)
   const [tCur, setTCur] = useState(0)
   const [buff, setBuff] = useState(0)
   const playerRef = useRef(null)
   const seekRef = useRef(null)
+  const fillRef = useRef(null)
+  const knobRef = useRef(null)
+  const audioHlsRef = useRef(null) // hls.js feeding the hidden <audio> off iOS
   const hideT = useRef(0)
   const lastTap = useRef({ t: 0, zone: 0 })
   const scrubbing = useRef(false)
@@ -713,11 +718,12 @@ export function Watch({ id }) {
       handled.current = new Set()
       setAudioMode(false)
       setAlangs([])
-      setMenu(false)
+      setPop(null)
       audioURL.current = ''
       msPos.current = -9
       const a = audioRef.current
       if (a) { a.pause(); a.removeAttribute('src') }
+      if (audioHlsRef.current) { audioHlsRef.current.destroy(); audioHlsRef.current = null }
       clearTimeout(wd.current)
       try { if ('audioSession' in navigator) navigator.audioSession.type = 'auto' } catch {}
     } else {
@@ -824,6 +830,7 @@ export function Watch({ id }) {
   }, [id, quality, hlsFailed, video === null])
   useEffect(() => () => {
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null }
+    if (audioHlsRef.current) { audioHlsRef.current.destroy(); audioHlsRef.current = null }
   }, [])
 
   useEffect(() => {
@@ -875,11 +882,11 @@ export function Watch({ id }) {
     }
   }, [video])
 
-  // iPhone: preload the audio-only rendition so the toggle's play() runs inside
-  // the tap's activation window (a play() after an await is not a gesture).
+  // Preload the audio-only rendition so the toggle's play() runs inside the
+  // tap's activation window (a play() after an await is not a gesture).
   useEffect(() => {
     audioURL.current = ''
-    if (!IS_IPHONE || !video || !video.hls || hlsFailed) return
+    if (!video || !video.hls || hlsFailed) return
     fetchAudioURI(id).then((u) => { audioURL.current = u }, () => {})
   }, [id, video === null, hlsFailed])
 
@@ -929,8 +936,36 @@ export function Watch({ id }) {
     const v = active()
     if (v) v.currentTime = Math.min(Math.max(0, v.currentTime + s), v.duration || Infinity)
   }
+  // The knob and fill follow the playhead at frame rate; timeupdate alone is
+  // only ~4 Hz and the bar visibly hops. React's prog styles still apply when
+  // paused or scrubbing.
+  useEffect(() => {
+    if (!playing) return
+    let id = 0
+    const step = () => {
+      if (!scrubbing.current) {
+        const v = active()
+        const d = v && v.duration
+        if (d) {
+          const p = (v.currentTime / d * 100).toFixed(2) + '%'
+          if (fillRef.current) fillRef.current.style.width = p
+          if (knobRef.current) knobRef.current.style.left = p
+        }
+      }
+      id = requestAnimationFrame(step)
+    }
+    id = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(id)
+  }, [playing, audioMode])
+
+  useEffect(() => {
+    const h = (e) => { if (e.key === 'Escape') setPop(null) }
+    addEventListener('keydown', h)
+    return () => removeEventListener('keydown', h)
+  }, [])
+
   const togglePlay = () => {
-    const v = videoRef.current
+    const v = active() // audio-only mode: the big button drives the <audio>
     if (!v) return
     v.paused ? v.play().catch(() => {}) : v.pause()
     poke()
@@ -947,11 +982,11 @@ export function Watch({ id }) {
     } else {
       lastTap.current = { t: now, zone }
     }
-    setMenu(false)
+    setPop(null)
     poke()
   }
   const setSeekAt = (e) => {
-    const el = seekRef.current, v = videoRef.current
+    const el = seekRef.current, v = active()
     if (!el || !v || !v.duration) return
     const r = el.getBoundingClientRect()
     v.currentTime = Math.min(Math.max(0, (e.clientX - r.left) / r.width), 1) * v.duration
@@ -1152,7 +1187,18 @@ export function Watch({ id }) {
       try { if ('audioSession' in navigator) navigator.audioSession.type = 'playback' } catch {}
       wdTried.current = false
       resumeTries.current = 0
-      audioSrc()
+      if (IS_IPHONE) {
+        audioSrc() // native HLS: <audio> plays the m3u8 directly
+      } else if (!audioHlsRef.current) {
+        // Everywhere else HLS needs hls.js (no native m3u8 playback).
+        const ah = new Hls({ maxBufferLength: 20 })
+        audioHlsRef.current = ah
+        ah.attachMedia(a)
+        ah.loadSource(audioURL.current)
+        ah.on(Hls.Events.ERROR, (_, d) => {
+          if (d.fatal) { ah.destroy(); audioHlsRef.current = null; exitAudio(); setToast({ text: 'Audio-only failed to play' }) }
+        })
+      }
       v.pause()
       a.currentTime = v.currentTime
       audioModeRef.current = true
@@ -1230,7 +1276,7 @@ export function Watch({ id }) {
           onWaiting={() => setWaiting(true)} onClick={vidTap} />
         <audio ref={audioRef} style={{ display: 'none' }}
           onTimeUpdate={tick} onLoadedMetadata={tick}
-          onPlaying={() => { regMS(); armWd() }}
+          onPlaying={() => { regMS(); if (IS_IPHONE) armWd() }}
           onPlay={onPlayEl} onPause={onPauseEl} onEnded={onPauseEl} />
         {waiting && <span class="ring" aria-hidden="true" />}
         <button class="bigctl" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
@@ -1244,89 +1290,116 @@ export function Watch({ id }) {
             e.preventDefault(); poke()
           }}>
           <span class="bfill" style={{ width: `${(buff * 100).toFixed(2)}%` }} />
-          <span class="fill" style={{ width: `${(prog * 100).toFixed(2)}%` }} />
+          <span ref={fillRef} class="fill" style={{ width: `${(prog * 100).toFixed(2)}%` }} />
           {segs.map((s, i) => {
             const mode = sb[s.category] || 'off'
             return <span key={i} class={`tick ${mode}`}
               style={{ left: `${(s.start / dur) * 100}%`, width: `${Math.max(0.4, ((s.end - s.start) / dur) * 100)}%` }} />
           })}
-          <span class="knob" style={{ left: `${(prog * 100).toFixed(2)}%` }} />
+          <span ref={knobRef} class="knob" style={{ left: `${(prog * 100).toFixed(2)}%` }} />
         </div>
         <div class="ctlrow">
           <button class="ctl" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
             <Icon name={playing ? 'pause' : 'play'} filled />
           </button>
-          <button class="ctl" aria-label="Back 10 seconds" onClick={() => { seekBy(-10); poke() }}>
+          <button class="ctl skips" aria-label="Back 10 seconds" onClick={() => { seekBy(-10); poke() }}>
             <Icon name="rw10" />
           </button>
-          <button class="ctl" aria-label="Forward 10 seconds" onClick={() => { seekBy(10); poke() }}>
+          <button class="ctl skips" aria-label="Forward 10 seconds" onClick={() => { seekBy(10); poke() }}>
             <Icon name="fw10" />
           </button>
           <span class="timetag">{fmtDur(tCur)} / {fmtDur(video.duration)}</span>
           <span class="spacer" />
-          {rate !== 1 && <button class="ctl" aria-label="Playback speed" onClick={() => setMenu(true)}>{rate}×</button>}
-          <button class="ctl" aria-expanded={menu} aria-label="Player settings"
-            onClick={() => { setMenu(!menu); poke() }}>
-            <Icon name="gear" />
-          </button>
+          {rate !== 1 && <button class="ctl ratemark" aria-label="Playback speed" onClick={() => setPop('s')}>{rate}×</button>}
+          {quals.length > 1 && (
+            <span class="ctlw">
+              <button class="ctl qctl" aria-haspopup="true" aria-expanded={pop === 'q'} aria-label="Video quality"
+                onClick={() => { setPop(pop === 'q' ? null : 'q'); poke() }}>{quality}p</button>
+              {pop === 'q' && (
+                <div class="setmenu" role="group" aria-label="Video quality">
+                  <div class="setchips">
+                    {QUALITIES.map(q => quals.includes(q) && (
+                      <button key={q} aria-pressed={q === quality} class={q === quality ? 'setbtn active' : 'setbtn'}
+                        onClick={() => { setSavedQuality(q); setQuality(q) }}>{q}p</button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </span>
+          )}
+          {!hlsFailed && alangs.length > 1 && (
+            <span class="ctlw">
+              <button class="ctl" aria-haspopup="true" aria-expanded={pop === 'a'} aria-label="Audio tracks"
+                onClick={() => { setPop(pop === 'a' ? null : 'a'); poke() }}>
+                <Icon name="audio" />
+              </button>
+              {pop === 'a' && (
+                <div class="setmenu" role="group" aria-label="Audio tracks">
+                  <div class="setchips">
+                    {alangs.map(t => (
+                      <button key={t.lang || t.name} aria-pressed={t.lang === curAlang}
+                        class={t.lang === curAlang ? 'setbtn active' : 'setbtn'}
+                        onClick={() => {
+                          if (hlsRef.current) hlsRef.current.audioTrack = t.id
+                          setSavedAudioLang(t.lang); setAlang(t.lang)
+                        }}>
+                        {t.name.replace(/ - dubbed$/, '')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </span>
+          )}
+          <span class="ctlw">
+            <button class="ctl" aria-haspopup="true" aria-expanded={pop === 's'} aria-label="Player settings"
+              onClick={() => { setPop(pop === 's' ? null : 's'); poke() }}>
+              <Icon name="gear" />
+            </button>
+            {pop === 's' && (
+              <div class="setmenu" role="group" aria-label="Player settings">
+                <p>Speed</p>
+                <div class="setchips">
+                  {RATES.map(r => (
+                    <button key={r} aria-pressed={r === rate} class={r === rate ? 'setbtn active' : 'setbtn'}
+                      onClick={() => setRateTo(r)}>{r === 1 ? 'Normal' : `${r}×`}</button>
+                  ))}
+                </div>
+                {video.hls && !hlsFailed || pipOk ? (
+                  <>
+                    <p>Playback</p>
+                    <div class="setchips">
+                      {video.hls && !hlsFailed && (
+                        <button class={audioMode ? 'setbtn active' : 'setbtn'} aria-pressed={audioMode}
+                          onClick={toggleAudio}>Audio only</button>
+                      )}
+                      {pipOk && (
+                        <button class={pipOn ? 'setbtn active' : 'setbtn'} aria-pressed={pipOn}
+                          onClick={togglePip}>PiP</button>
+                      )}
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            )}
+          </span>
           <button class="ctl" aria-label={muted ? 'Unmute' : 'Mute'}
             onClick={() => { const v = videoRef.current; v.muted = !v.muted; setMuted(v.muted); poke() }}>
-            <Icon name={muted || video.volume === 0 ? 'voloff' : 'vol'} />
+            <Icon name={muted || vol === 0 ? 'voloff' : 'vol'} />
           </button>
+          <input class="vol" type="range" min="0" max="1" step="0.05" value={vol}
+            aria-label="Volume" onPointerDown={poke}
+            onInput={e => {
+              const v = videoRef.current
+              if (!v) return
+              v.volume = +e.target.value
+              v.muted = +e.target.value === 0
+              setVol(+e.target.value); setMuted(v.muted)
+            }} />
           <button class="ctl" aria-label={fs ? 'Exit full screen' : 'Full screen'} onClick={toggleFs}>
             <Icon name={fs ? 'fsmin' : 'fsmax'} />
           </button>
         </div>
-        {menu && (
-          <div class="setmenu" role="group" aria-label="Player settings">
-            <p>Speed</p>
-            <div class="setchips">
-              {RATES.map(r => (
-                <button key={r} aria-pressed={r === rate} class={r === rate ? 'setbtn active' : 'setbtn'}
-                  onClick={() => setRateTo(r)}>{r === 1 ? 'Normal' : `${r}×`}</button>
-              ))}
-            </div>
-            {quals.length > 1 && <>
-              <p>Quality</p>
-              <div class="setchips">
-                {QUALITIES.map(q => quals.includes(q) && (
-                  <button key={q} aria-pressed={q === quality} class={q === quality ? 'setbtn active' : 'setbtn'}
-                    onClick={() => { setSavedQuality(q); setQuality(q) }}>{q}p</button>
-                ))}
-              </div>
-            </>}
-            {!hlsFailed && alangs.length > 1 && <>
-              <p>Audio</p>
-              <div class="setchips">
-                {alangs.map(t => (
-                  <button key={t.lang || t.name} aria-pressed={t.lang === curAlang}
-                    class={t.lang === curAlang ? 'setbtn active' : 'setbtn'}
-                    onClick={() => {
-                      if (hlsRef.current) hlsRef.current.audioTrack = t.id
-                      setSavedAudioLang(t.lang); setAlang(t.lang)
-                    }}>
-                    {t.name.replace(/ - dubbed$/, '')}
-                  </button>
-                ))}
-              </div>
-            </>}
-            {(IS_IPHONE && video.hls && !hlsFailed) || pipOk ? (
-              <>
-                <p>Playback</p>
-                <div class="setchips">
-                  {IS_IPHONE && video.hls && !hlsFailed && (
-                    <button class={audioMode ? 'setbtn active' : 'setbtn'} aria-pressed={audioMode}
-                      onClick={toggleAudio}>Audio only</button>
-                  )}
-                  {pipOk && (
-                    <button class={pipOn ? 'setbtn active' : 'setbtn'} aria-pressed={pipOn}
-                      onClick={togglePip}>PiP</button>
-                  )}
-                </div>
-              </>
-            ) : null}
-          </div>
-        )}
         {ask && (
           <button class="skipbtn" onClick={() => skipTo(ask.i, ask.s)}>
             Skip {SB_LABELS[ask.s.category] || ask.s.category}

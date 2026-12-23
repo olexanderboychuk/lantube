@@ -185,7 +185,7 @@ a.v small.chan{color:var(--ink2)}
 .watch-skel p{padding-top:8px;color:var(--mut);font-size:12px;line-height:18px}
 
 /* player */
-.player{position:relative;background:#000}
+.player{position:relative;background:#000;container-type:inline-size}
 .player video{width:100%;aspect-ratio:16/9;display:block;background:#000}
 .player{user-select:none;-webkit-user-select:none}
 .player.fs{position:fixed;inset:0;z-index:60}
@@ -227,12 +227,36 @@ a.v small.chan{color:var(--ink2)}
   color:#fff;font:500 13px/1 inherit;font-variant-numeric:tabular-nums
 }
 .ctl svg{width:24px;height:24px;display:block;margin:auto}
-.timetag{margin-left:4px;color:#fff;font:12px/16px inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
+.timetag{margin:0 2px;color:#fff;font:12px/16px inherit;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.vol{
+  width:0;opacity:0;margin:0;padding:0;border:0;background:none;height:22px;cursor:pointer;
+  transition:width .2s,opacity .2s,margin .2s;-webkit-appearance:none;appearance:none
+}
+@media (hover:hover){
+  .ctlrow:hover .vol{width:72px;opacity:1;margin:0 4px}
+}
+.vol:focus{width:72px;opacity:1;margin:0 4px}
+.vol::-webkit-slider-runnable-track{height:3px;background:rgba(255,255,255,.35);border-radius:2px}
+.vol::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:11px;height:11px;border-radius:50%;background:#fff;margin-top:-4px}
+.vol::-moz-range-track{height:3px;background:rgba(255,255,255,.35);border-radius:2px}
+.vol::-moz-range-thumb{width:11px;height:11px;border:0;border-radius:50%;background:#fff}
 .spacer{flex:1}
+.ctlw{position:relative}
+/* narrow players: drop ±10 (double-tap the sides), the speed shortcut, and
+   trim touch sizes — mute/quality/audio/settings/fullscreen must stay */
+@container (max-width:470px){
+  .skips,.ratemark{display:none}
+  .ctl{min-width:36px}
+  .timetag{font-size:11px;margin:0 1px}
+  .qctl{padding:0 4px}
+}
 .setmenu{
-  position:absolute;right:6px;bottom:50px;width:252px;max-height:calc(100% - 64px);overflow:auto;
+  position:absolute;right:0;bottom:46px;min-width:104px;max-width:min(252px,72vw);
+  max-height:min(62vh,340px);overflow:auto;
   background:rgba(0,0,0,.85);border-radius:12px;padding:8px 12px 12px
 }
+.qctl{padding:0 6px}
+.ctl:focus-visible,.bigctl:focus-visible,.setbtn:focus-visible,.pbar:focus-visible{outline:2px solid #fff;outline-offset:-2px}
 .setmenu p{margin:10px 2px 6px;color:rgba(255,255,255,.6);font-size:11px;font-weight:500}
 .setchips{display:flex;flex-wrap:wrap;gap:6px}
 .setbtn{

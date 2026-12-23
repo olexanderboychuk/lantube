@@ -276,12 +276,30 @@
   visible paused/scrubbing. PiP + Audio-only stay OUTSIDE the player (phone
   workflow, needs no fullscreen). Live-verified in Chromium: play, auto-hide,
   tap-show, mid-bar seek, 1.5× (survives fullscreen), mute label swap, FS in/out.
-- All settings live INSIDE the player (the chip rows below it are gone): the
-  gear button opens a `.setmenu` popover with Speed / Quality / Audio / Playback
-  chip sections (Audio-only + PiP toggles are the Playback section); the menu
-  survives chip taps, closes on a video tap or the gear. A non-1× speed shows
-  as its own quick button on the row. Quality taps still re-fetch meta, so the
+- All settings live INSIDE the player (the chip rows below it are gone). The
+  control row has its own buttons, each opening a `.setmenu` popover anchored
+  to it (`.ctlw`): a `720p` text button (only when >1 tier), an audio-tracks
+  button (only for dubbed videos), and the gear (Speed + Playback: Audio-only,
+  PiP). One popover at a time; closes on video tap, the trigger again, or
+  Escape; triggers carry `aria-haspopup`/`aria-expanded`. A non-1× speed also
+  shows as its own quick `1.5×` button. Quality taps re-fetch meta, so the
   `360p MP4 · streaming` line follows the tier.
+- The knob + fill track the playhead via `requestAnimationFrame` while playing
+  (direct style writes through refs); `timeupdate` (~4 Hz) alone made the bar
+  hop, which reads as stutter. Scrubbing skips the rAF writes.
+- Audio-only works everywhere, not just iPhone: off iOS the hidden `<audio>`
+  gets its own hls.js instance (no native m3u8 playback elsewhere), destroyed
+  on video change/unmount. Play/pause and the bar follow `active()` so the
+  chrome drives `<audio>` in that mode. The iOS watchdog stays iPhone-only.
+- Crowded narrow players (container ≤470 px: phones and the desktop column)
+  drop the ±10 buttons and the speed shortcut; touch targets go 40→36 px and
+  the timetag shrinks. Quality/Audio/gear/Mute/Fullscreen always stay. The
+  player is a `container-type:inline-size` container, so this follows the
+  player width, not the viewport. Verified 360/390/1200 vw with 1.5× + 3
+  qualities + 21 dubs active: fullscreen fits everywhere (it clipped before).
+- Volume: a real slider on the row, hidden until the row is hovered or it is
+  focused (touch keeps system volume); it sits in the flex flow after the
+  spacer, so expansion never moves mute/full-screen. Dragging to 0 mutes.
 
 ## Home and Library shaped like the official app (2026-12-23)
 
