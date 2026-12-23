@@ -307,7 +307,7 @@ func fetchMasterManifest(store *Store, id string) (string, string, int, error) {
 		return "", "", 0, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	return string(body), ua, resp.StatusCode, err
 }
 
@@ -353,7 +353,7 @@ func handleGP() http.HandlerFunc {
 		defer resp.Body.Close()
 		switch {
 		case playlist:
-			body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 			if err != nil {
 				httpErr(w, http.StatusBadGateway, "upstream read failed")
 				return
