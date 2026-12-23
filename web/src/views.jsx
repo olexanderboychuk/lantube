@@ -28,6 +28,19 @@ const wantAudioLang = () =>
 const langMatches = (lang, want) =>
   !!lang && (lang === want || lang.startsWith(want + '-') || want.startsWith(lang))
 
+// Audio renditions of a rewritten master playlist text, deduped by language.
+// Native iOS playback emits no hls.js track events, so the menu is parsed here.
+function parseAlangs(text) {
+  const byLang = new Map()
+  for (const l of text.split('\n')) {
+    if (!l.startsWith('#EXT-X-MEDIA') || !l.includes('TYPE=AUDIO')) continue
+    const lang = (l.match(/LANGUAGE="([^"]*)"/) || [])[1] || ''
+    const name = (l.match(/NAME="([^"]*)"/) || [])[1] || lang
+    if (lang && !byLang.has(lang)) byLang.set(lang, { lang, name })
+  }
+  return byLang.size > 1 ? [...byLang.values()] : []
+}
+
 // Audio-only HLS playlist (same-origin proxy URL) from the rewritten master;
 // WebKit only keeps video-less media playing once the screen locks.
 async function fetchAudioURI(id) {
@@ -781,8 +794,13 @@ export function Watch({ id }) {
     const url = `/api/hls/${video.id}?quality=${quality}`
     const native = () => v.canPlayType('application/vnd.apple.mpegurl')
     if (/iPhone|iPad|iPod|AppleTV/i.test(navigator.userAgent) && native()) {
+      // Native players expose no audio-track switching to JS (and no track
+      // events): the dub language is baked into the served master via alang,
+      // and a change re-runs this effect — resumeAfter() restores the spot.
+      const want = alang || wantAudioLang()
       resumeAfter() // iOS: native HLS, server picked avc1 variants
-      v.src = url
+      v.src = url + (want ? `&alang=${encodeURIComponent(want)}` : '')
+      fetch(url).then(r => (r.ok ? r.text() : '')).then(t => setAlangs(parseAlangs(t))).catch(() => {})
       return
     }
     if (Hls.isSupported()) {
@@ -828,7 +846,7 @@ export function Watch({ id }) {
     }
     if (native()) { v.src = url; return }
     setHlsFailed(true)
-  }, [id, quality, hlsFailed, video === null])
+  }, [id, quality, hlsFailed, video === null, alang])
   useEffect(() => () => {
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null }
     if (audioHlsRef.current) { audioHlsRef.current.destroy(); audioHlsRef.current = null }

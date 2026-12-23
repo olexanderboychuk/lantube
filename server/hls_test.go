@@ -12,7 +12,9 @@ import (
 
 const fixtureMaster = `#EXTM3U
 #EXT-X-VERSION:6
-#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio_aac",NAME="default",AUTOSELECT=YES,DEFAULT=YES,URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/9999999999/id/xx/234.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio_aac",LANGUAGE="en",NAME="English - original",AUTOSELECT=YES,DEFAULT=YES,URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/9999999999/id/xx/234.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio_aac",LANGUAGE="uk",NAME="Deutsch",URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/9999999999/id/xx/uk.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="en",NAME="English",URI="https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/9999999999/id/xx/en.vtt"
 #EXT-X-STREAM-INF:BANDWIDTH=395075,CODECS="avc1.4D4015,mp4a.40.2",RESOLUTION=426x240,AUDIO="audio_aac"
 https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/9999999999/id/xx/240.m3u8
 #EXT-X-STREAM-INF:BANDWIDTH=3801024,CODECS="avc1.4D4020,mp4a.40.2",RESOLUTION=1280x720,AUDIO="audio_aac"
@@ -93,7 +95,7 @@ func TestGPTokenRoundTrip(t *testing.T) {
 }
 
 func TestRewriteManifestFiltersAndRewrites(t *testing.T) {
-	out := string(rewriteManifest(fixtureMaster, "UA/1", 720, false, true))
+	out := string(rewriteManifest(fixtureMaster, "UA/1", 720, false, true, ""))
 	if strings.Contains(out, "1920x1080") {
 		t.Error("1080 variant not filtered out at cap 720")
 	}
@@ -103,25 +105,45 @@ func TestRewriteManifestFiltersAndRewrites(t *testing.T) {
 	if strings.Contains(out, "googlevideo.com/api") {
 		t.Error("raw Google URL left in manifest")
 	}
-	if n := strings.Count(out, "/api/gp/"); n != 4 { // 3 kept playlists + 1 audio
-		t.Errorf("proxy rewrites = %d, want 4:\n%s", n, out)
+	if n := strings.Count(out, "/api/gp/"); n != 6 { // 3 kept playlists + 2 audio + 1 subtitle
+		t.Errorf("proxy rewrites = %d, want 6:\n%s", n, out)
 	}
 	if !strings.Contains(out, `URI="/api/gp/`) {
 		t.Error("EXT-X-MEDIA URI not rewritten")
 	}
-	ios := string(rewriteManifest(fixtureMaster, "UA/1", 0, true, true))
+	ios := string(rewriteManifest(fixtureMaster, "UA/1", 0, true, true, ""))
 	if strings.Contains(ios, "vp09") {
 		t.Error("VP9 variant left for iPhone")
 	}
 	if !strings.Contains(ios, "1920x1080") {
 		t.Error("avc1 1080 wrongly filtered for iPhone")
 	}
-	variant := string(rewriteManifest(fixtureVariant, "UA/1", 0, false, false))
+	variant := string(rewriteManifest(fixtureVariant, "UA/1", 0, false, false, ""))
 	if strings.Contains(variant, "googlevideo.com") {
 		t.Error("segment URLs not rewritten")
 	}
 	if n := strings.Count(variant, "/api/gp/"); n != 3 { // init + 2 segments
 		t.Errorf("variant rewrites = %d, want 3:\n%s", n, variant)
+	}
+}
+
+func TestRewriteManifestAudioLang(t *testing.T) {
+	uk := string(rewriteManifest(fixtureMaster, "UA/1", 0, false, true, "uk"))
+	if n := strings.Count(uk, "TYPE=AUDIO"); n != 1 {
+		t.Errorf("audio renditions kept = %d, want 1:\n%s", n, uk)
+	}
+	if !strings.Contains(uk, `LANGUAGE="uk"`) {
+		t.Error("wanted audio rendition dropped:\n" + uk)
+	}
+	if !strings.Contains(uk, "TYPE=SUBTITLES") {
+		t.Error("subtitles must not be touched by the audio filter")
+	}
+	if n := strings.Count(uk, "#EXT-X-STREAM-INF"); n != 4 {
+		t.Errorf("video variants changed by the audio filter: %d, want 4", n)
+	}
+	zz := string(rewriteManifest(fixtureMaster, "UA/1", 0, false, true, "zz"))
+	if n := strings.Count(zz, "TYPE=AUDIO"); n != 2 {
+		t.Errorf("unmatched alang filtered audio anyway: %d, want 2", n)
 	}
 }
 
@@ -174,8 +196,8 @@ func TestHlsModeStreamsWithoutDownloading(t *testing.T) {
 		t.Fatalf("master cap filter wrong:\n%s", master)
 	}
 	tokens := gpTokRe.FindAllStringSubmatch(master, -1)
-	if len(tokens) != 4 {
-		t.Fatalf("master tokens = %d, want 4", len(tokens))
+	if len(tokens) != 6 { // 3 kept playlists + 2 audio + 1 subtitle
+		t.Fatalf("master tokens = %d, want 6", len(tokens))
 	}
 
 	w = get("/api/gp/" + tokens[0][1]) // first child: audio playlist -> fixtureVariant rewritten

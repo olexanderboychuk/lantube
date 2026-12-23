@@ -216,11 +216,37 @@ var googleFetch = func(u, ua string) (*http.Response, error) { // swapped in tes
 var uriRe = regexp.MustCompile(`URI="([^"]+)"`)
 var resRe = regexp.MustCompile(`RESOLUTION=(\d+)x(\d+)`)
 var codecsRe = regexp.MustCompile(`CODECS="([^"]+)"`)
+var langRe = regexp.MustCompile(`LANGUAGE="([^"]+)"`)
+var alangRe = regexp.MustCompile(`^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$`)
+
+// audioLangIs matches an EXT-X-MEDIA AUDIO line's LANGUAGE to the wanted code,
+// mirroring the client's langMatches (plain code covers en vs en-US).
+func audioLangIs(line, want string) bool {
+	m := langRe.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	lang, w := strings.ToLower(m[1]), strings.ToLower(want)
+	return lang == w || strings.HasPrefix(lang, w+"-") || strings.HasPrefix(w, lang)
+}
 
 // rewriteManifest rewrites a master or variant m3u8 to same-origin proxy URLs.
 // maxH>0 caps variant heights; avc1Only drops vp09/av01 video variants (iOS cannot
 // play them in HLS). childrenArePlaylists marks URI targets as child m3u8s.
-func rewriteManifest(text, ua string, maxH int, avc1Only, childrenArePlaylists bool) []byte {
+func rewriteManifest(text, ua string, maxH int, avc1Only, childrenArePlaylists bool, alang string) []byte {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	// Native players (iOS) cannot switch audio tracks from JS, so the dub
+	// language is baked into the served master. Only when the video actually
+	// has that language — otherwise keep everything and let the player default.
+	keepLang := false
+	if alang != "" {
+		for _, l := range strings.Split(text, "\n") {
+			if strings.Contains(l, "TYPE=AUDIO") && audioLangIs(l, alang) {
+				keepLang = true
+				break
+			}
+		}
+	}
 	if maxH > 0 { // never filter the ladder empty: if every variant is above the cap, keep the smallest
 		minH := 0
 		for _, m := range resRe.FindAllStringSubmatch(text, -1) {
@@ -234,8 +260,11 @@ func rewriteManifest(text, ua string, maxH int, avc1Only, childrenArePlaylists b
 	}
 	var out []string
 	skipURL := false
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(line)
+		if keepLang && strings.HasPrefix(t, "#EXT-X-MEDIA") && strings.Contains(t, "TYPE=AUDIO") && !audioLangIs(t, alang) {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(t, "#EXT-X-STREAM-INF:"):
 			keep := true
@@ -276,7 +305,7 @@ func rewriteManifest(text, ua string, maxH int, avc1Only, childrenArePlaylists b
 
 // hlsMaster fetches Google's master manifest and rewrites it; re-extracts once when
 // Google says the stored manifest expired.
-func hlsMaster(store *Store, id string, maxH int, avc1Only bool) ([]byte, error) {
+func hlsMaster(store *Store, id string, maxH int, avc1Only bool, alang string) ([]byte, error) {
 	body, ua, status, err := fetchMasterManifest(store, id)
 	if status == http.StatusForbidden || status == http.StatusGone {
 		if err := store.deleteHls(id); err != nil {
@@ -290,7 +319,7 @@ func hlsMaster(store *Store, id string, maxH int, avc1Only bool) ([]byte, error)
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("manifest status %d", status)
 	}
-	return rewriteManifest(string(body), ua, maxH, avc1Only, true), nil
+	return rewriteManifest(string(body), ua, maxH, avc1Only, true, alang), nil
 }
 
 func fetchMasterManifest(store *Store, id string) (string, string, int, error) {
@@ -323,7 +352,11 @@ func handleHls(store *Store) http.HandlerFunc {
 			httpErr(w, http.StatusBadRequest, "invalid quality")
 			return
 		}
-		body, err := hlsMaster(store, id, maxH, isIOSUA(r.UserAgent()))
+		alang := r.URL.Query().Get("alang")
+		if alang != "" && !alangRe.MatchString(alang) {
+			alang = ""
+		}
+		body, err := hlsMaster(store, id, maxH, isIOSUA(r.UserAgent()), alang)
 		if err != nil {
 			log.Printf("hls %s: %v", id, err)
 			httpErr(w, http.StatusBadGateway, "could not load stream; try Retry")
@@ -364,7 +397,7 @@ func handleGP() http.HandlerFunc {
 			}
 			w.Header().Set("Content-Type", "application/x-mpegURL")
 			w.Header().Set("Cache-Control", "no-store")
-			w.Write(rewriteManifest(string(body), ua, 0, false, false))
+			w.Write(rewriteManifest(string(body), ua, 0, false, false, ""))
 		case resp.StatusCode == http.StatusOK:
 			w.Header().Set("Content-Type", "video/iso.segment")
 			w.Header().Set("Cache-Control", "no-store")

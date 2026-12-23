@@ -293,6 +293,14 @@
   release. Seeking per `pointermove` was the "it rewinds immediately": each
   seek flushed the hls.js buffer and the video kept restarting. The label
   snaps to the target on release, not after the re-buffer.
+- Dub languages work on iPhone too. Native iOS HLS gives JS neither a track
+  switch API nor track events, so `/api/hls/{id}` takes `alang` and drops the
+  non-matching `EXT-X-MEDIA TYPE=AUDIO` lines from the served master (only
+  when the video has that language; unknown/bogus codes are a no-op, subtitles
+  untouched). The client adds `alang=<saved or device lang>` to the native src
+  and lists the menu by parsing the unfiltered master (`parseAlangs`); picking
+  a chip re-runs the effect and `resumeAfter()` restores position. Desktop
+  keeps instant hls.js `audioTrack` switching — no reload.
 - Audio-only works everywhere, not just iPhone: off iOS the hidden `<audio>`
   gets its own hls.js instance (no native m3u8 playback elsewhere), destroyed
   on video change/unmount. Play/pause and the bar follow `active()` so the
