@@ -2,9 +2,9 @@ data/
 *.db
 *.db-wal
 *.db-shm
-server/lantube-server
+lantube-server
 .DS_Store
-server/lantube-dev
+lantube-dev
 web/node_modules/
 web/dist/
 tools/

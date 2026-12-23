@@ -26,7 +26,8 @@ func main() {
 		log.Fatal(err)
 	}
 	if _, err := os.Stat(*webDir); err != nil {
-		log.Printf("warning: web dist not found at %s; run 'npm run build' in web/", *webDir)
+		// Without the dist the app is unreachable: an API nobody can see. Fail loudly.
+		log.Fatalf("web dist not found at %s: run 'npm run build' in web/, or point -web at a built dist", *webDir)
 	}
 
 	store, err := openStore(*dbPath)
