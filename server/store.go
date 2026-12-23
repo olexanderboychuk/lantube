@@ -8,7 +8,12 @@ import (
 	_ "modernc.org/sqlite" // pure Go, no cgo
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+	// clock is the time source for history. Tests replace it to place sessions at an exact
+	// wall-clock hour, which is the only way to pin behaviour around midnight.
+	clock func() time.Time
+}
 
 func openStore(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path)
@@ -149,7 +154,7 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, clock: time.Now}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -699,10 +704,12 @@ func (s *Store) recordWatch(videoID string, position, duration float64, at time.
 }
 
 // watchEvents lists the newest sessions with the video metadata joined in, so a card still reads
-// right after the LRU evicted the file.
+// right after the LRU evicted the file. The order is by when a session started: that is the moment
+// that decides which day it belongs to, so the History page's day groups come out newest day first
+// and one session can never split a day in two.
 func (s *Store) watchEvents(limit int) []watchEvent {
 	rows, err := s.db.Query(`SELECT e.id, e.video_id, e.position, e.started_at, e.completed, v.metadata
-		FROM watch_events e LEFT JOIN videos v ON v.video_id=e.video_id ORDER BY e.updated_at DESC, e.id DESC LIMIT ?`, limit)
+		FROM watch_events e LEFT JOIN videos v ON v.video_id=e.video_id ORDER BY e.started_at DESC, e.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil
 	}

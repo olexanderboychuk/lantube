@@ -146,10 +146,28 @@ func getHistory(t *testing.T, store *Store) historyBody {
 	return body
 }
 
+// pinClock makes the store's clock return the returned time, so a test can place sessions at an
+// exact wall-clock hour - the only way to pin behaviour around midnight.
+func pinClock(t *testing.T, store *Store, at time.Time) *time.Time {
+	t.Helper()
+	now := at
+	store.clock = func() time.Time { return now }
+	t.Cleanup(func() { store.clock = time.Now })
+	return &now
+}
+
+// noon, so no test below can fall into the hour after local midnight, where yesterday is only
+// minutes away.
+func todayAtNoon() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.Local)
+}
+
 // Three heartbeats are one session; the next one after watchSessionGap is a second session on the
 // same day, and the resume position is still whatever the player last reported.
 func TestHistoryGroupsAndReloadSplit(t *testing.T) {
 	store := newTestStore(t)
+	at := pinClock(t, store, todayAtNoon())
 	seedVideo(t, store, testID, "One session", time.Now())
 	for _, pos := range []string{"10", "15", "20"} {
 		if code := putHistory(t, store, `{"id":"`+testID+`","position":`+pos+`}`); code != http.StatusNoContent {
@@ -159,9 +177,7 @@ func TestHistoryGroupsAndReloadSplit(t *testing.T) {
 	if events := getHistory(t, store).Events; len(events) != 1 || events[0].Position != 20 {
 		t.Fatalf("events = %+v, want one session at position 20", events)
 	}
-	if _, err := store.db.Exec(`UPDATE watch_events SET started_at=started_at-2100, updated_at=updated_at-2100`); err != nil {
-		t.Fatal(err)
-	}
+	*at = at.Add(watchSessionGap*time.Second + time.Second) // watchSessionGap counts seconds
 	if code := putHistory(t, store, `{"id":"`+testID+`","position":2120}`); code != http.StatusNoContent {
 		t.Fatalf("second session: status %d", code)
 	}
@@ -174,6 +190,42 @@ func TestHistoryGroupsAndReloadSplit(t *testing.T) {
 	}
 	if len(body.Videos) != 1 || body.Videos[0].Position != 2120 {
 		t.Fatalf("resume list = %+v, want the last put position", body.Videos)
+	}
+}
+
+// A tab left playing across midnight keeps its session in the day it started, and the day headings
+// stay newest first: "Yesterday" above "Today", or "Today" cut in two, is the bug this pins.
+func TestHistoryGroupsOrderAcrossMidnight(t *testing.T) {
+	store := newTestStore(t)
+	anchor := pinClock(t, store, todayAtNoon().Add(-10*time.Hour)) // today 02:00
+	// Today 01:02, 00:32 and 00:02, newest id last (the anchor is 02:00).
+	ids := []string{"AAAAAAAAAAA", "AAAAAAAAAAB", "AAAAAAAAAAC"}
+	for i, id := range ids {
+		seedVideo(t, store, id, "video "+id, time.Now())
+		if err := store.recordWatch(id, 30, 100, anchor.Add(-time.Duration(58+30*i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Yesterday 23:55, still heartbeating at 00:05: one session, started yesterday, but its last
+	// heartbeat is newer than two of today's sessions.
+	if err := store.recordWatch(testID, 41, 100, anchor.Add(-125*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.recordWatch(testID, 42.5, 100, anchor.Add(-115*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	body := getHistory(t, store)
+	if len(body.Groups) != 2 {
+		t.Fatalf("groups = %+v, want Today then Yesterday", body.Groups)
+	}
+	if body.Groups[0].Label != "Today" || body.Groups[1].Label != "Yesterday" {
+		t.Fatalf("group labels = %q, %q, want Today then Yesterday", body.Groups[0].Label, body.Groups[1].Label)
+	}
+	if got := body.Groups[0].Events; len(got) != 3 || got[0].VideoID != ids[0] || got[2].VideoID != ids[2] {
+		t.Fatalf("Today events = %+v, want the three of today newest start first", got)
+	}
+	if got := body.Groups[1].Events; len(got) != 1 || got[0].VideoID != testID || got[0].Position != 42.5 {
+		t.Fatalf("Yesterday events = %+v, want the straddling session with its last position", got)
 	}
 }
 

@@ -180,7 +180,8 @@ func handleHistoryPut(store *Store) http.HandlerFunc {
 			httpErr(w, http.StatusBadRequest, "invalid position")
 			return
 		}
-		if err := store.putHistory(p.ID, pos, time.Now()); err != nil {
+		at := store.clock()
+		if err := store.putHistory(p.ID, pos, at); err != nil {
 			log.Printf("history %s: %v", p.ID, err)
 			httpErr(w, http.StatusInternalServerError, "could not save progress")
 			return
@@ -189,7 +190,7 @@ func handleHistoryPut(store *Store) http.HandlerFunc {
 		if info, ok := store.videoMeta(p.ID); ok {
 			duration = info.Duration
 		}
-		if err := store.recordWatch(p.ID, pos, duration, time.Now()); err != nil {
+		if err := store.recordWatch(p.ID, pos, duration, at); err != nil {
 			log.Printf("watch %s: %v", p.ID, err)
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -202,12 +203,14 @@ type watchGroup struct {
 	Events []watchEvent `json:"events"`
 }
 
-// groupWatchEvents buckets the newest-first events from watchEvents by local day, keeping the
-// order they came in. Consecutive events sharing a label share a group, so a list in order yields
-// one group per day and no empty groups.
+// groupWatchEvents buckets the events from watchEvents (ordered by session start, newest first) by
+// local day, keeping the order they came in. Consecutive events sharing a label share a group, so a
+// list in order yields one group per day and no empty groups.
 func groupWatchEvents(events []watchEvent, now time.Time) []watchGroup {
 	today := now.Local()
-	yesterday := today.AddDate(0, 0, -1)
+	// Noon, not now's own clock time: a DST transition can swallow the small hours, and
+	// AddDate would then roll back two days and mislabel yesterday's watching with a date.
+	yesterday := time.Date(today.Year(), today.Month(), today.Day()-1, 12, 0, 0, 0, today.Location())
 	var groups []watchGroup
 	for _, e := range events {
 		at := time.Unix(e.StartedAt, 0).Local()
@@ -237,7 +240,7 @@ func handleHistoryGet(store *Store) http.HandlerFunc {
 		if events == nil {
 			events = []watchEvent{}
 		}
-		groups := groupWatchEvents(events, time.Now())
+		groups := groupWatchEvents(events, store.clock())
 		if groups == nil {
 			groups = []watchGroup{}
 		}
