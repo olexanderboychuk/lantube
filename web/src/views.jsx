@@ -201,6 +201,9 @@ export function History() {
   // own: the day groups are on screen straight away and this fills in behind them.
   const [yt, setYt] = useState(null)
   const [ytBusy, setYtBusy] = useState(false)
+  // Only set when the account section came back non-working: AccountState shows the same copy
+  // Settings shows, and that needs the /api/account body (cookie path, block deadline).
+  const [acct, setAcct] = useState(null)
   const [err, setErr] = useState('')
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -210,14 +213,22 @@ export function History() {
     try { setData(await getJSON('/api/history')) } catch (e) { setErr(e.message) }
   }
   const loadYT = async () => {
-    try { setYt((await getJSON('/api/youtube/history')).videos) } catch { setYt([]) }
+    try {
+      const d = await getJSON('/api/youtube/history')
+      setYt(d.videos)
+      setAcct(d.state && d.state !== 'working' ? await getJSON('/api/account') : null)
+    } catch { setYt([]) }
   }
   // Account screens fetch only when asked for it, so this section carries its own Refresh, the way
   // Recommended and the Library feed do.
   const refreshYT = async () => {
     if (ytBusy) return
     setYtBusy(true)
-    try { setYt((await getJSON('/api/youtube/history?fresh=1')).videos) } catch (e) { setErr(e.message) }
+    try {
+      const d = await getJSON('/api/youtube/history?fresh=1')
+      setYt(d.videos)
+      setAcct(d.state && d.state !== 'working' ? await getJSON('/api/account') : null)
+    } catch (e) { setErr(e.message) }
     setYtBusy(false)
   }
   useEffect(() => { load(); loadYT() }, [])
@@ -279,6 +290,7 @@ export function History() {
               <small class="rowsub">{v.group}</small>
             </div>
           ) : <VideoCard key={v.id} v={v} />) : <p class="empty">Nothing from your YouTube account yet.</p>}
+          {acct && <AccountState status={acct} />}
 
           {data.groups.length > 0 && (
             <div class="hist-actions">
@@ -444,7 +456,9 @@ export function Library() {
         </button>
       </div>
       {lists !== null && lists.map(p => {
-        const liked = p.name === 'Liked videos'
+        // Ownership, not the name: a list the user made and called "Liked videos" keeps its remove
+        // buttons, so the sync's "remove its videos first" is something they can actually do.
+        const liked = p.synced
         return (
           <section key={p.id}>
             <h3>{p.name}<span class="count">{p.items.length}</span>{

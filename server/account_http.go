@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 )
@@ -26,7 +27,9 @@ type ytListRefresh func(ctx context.Context, now time.Time, fresh bool) (int, ac
 func handleYTList(store *Store, a *accountManager, kind string, refresh ytListRefresh) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
-		if r.URL.Query().Get("fresh") != "" {
+		// The whole ?fresh contract: only 1/true re-reads YouTube. Any other value, "0" and "false"
+		// included, means the caller wants the cache.
+		if f := r.URL.Query().Get("fresh"); f == "1" || f == "true" {
 			refresh(r.Context(), now, true)
 			now = time.Now()
 		}
@@ -72,7 +75,15 @@ func handleAccountReset(a *accountManager) http.HandlerFunc {
 // POST /api/account/liked re-reads the Liked videos playlist into the local list of the same name.
 func handleAccountLiked(a *accountManager) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		n, st := a.refreshLiked(r.Context(), time.Now(), true)
+		n, st, err := a.refreshLiked(r.Context(), time.Now(), true)
+		if err != nil {
+			if errors.Is(err, errPlaylistOwned) {
+				httpErr(w, http.StatusConflict, err.Error())
+				return
+			}
+			httpErr(w, http.StatusBadGateway, "Liked videos sync failed.")
+			return
+		}
 		writeJSON(w, map[string]any{"liked": n, "state": st})
 	}
 }

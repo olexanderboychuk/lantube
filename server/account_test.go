@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -316,9 +317,9 @@ func TestAccountEmptyFeedCounts(t *testing.T) {
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
 	_, s1 := a.refreshYTHistory(context.Background(), at, false)
-	_, s2 := a.refreshLiked(context.Background(), at, false)
+	_, s2, _ := a.refreshLiked(context.Background(), at, false)
 	_, _ = a.refreshYTHistory(context.Background(), at.Add(time.Minute), false)
-	_, _ = a.refreshLiked(context.Background(), at.Add(time.Minute), false)
+	_, _, _ = a.refreshLiked(context.Background(), at.Add(time.Minute), false)
 	status := a.status(at)
 	if s1 != stateWorking || s2 != stateWorking || status.Message != "" || status.YTHistory != 0 || status.Liked != 0 || f.hit("FEhistory") != 1 || f.hit("VLLL") != 1 {
 		t.Fatalf("states=%s/%s status=%+v hits=%d/%d", s1, s2, status, f.hit("FEhistory"), f.hit("VLLL"))
@@ -328,8 +329,8 @@ func TestLikedSyncReplacesList(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"VLLL": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100), accountItem("M7lc1UVf-VE", "", 120))}, nil)
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, _ = a.refreshLiked(context.Background(), at, false)
-	_, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute), false)
+	_, _, _ = a.refreshLiked(context.Background(), at, false)
+	_, _, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute), false)
 	status := a.status(at.Add(31 * time.Minute))
 	var found bool
 	for _, p := range a.store.listPlaylists() {
@@ -406,13 +407,58 @@ func TestImportSubscriptionsCap(t *testing.T) {
 		t.Fatalf("report=%+v state=%s err=%v requests=%d", r, st, err, n)
 	}
 }
+
+// TestLikedSyncNeverOverwritesAUsersPlaylist: the sync owns only the list it created. A playlist the
+// user made and happened to name "Liked videos" holds their saved videos, and one button press must
+// not delete them — and must not spend a logged-in page finding that out.
+func TestLikedSyncNeverOverwritesAUsersPlaylist(t *testing.T) {
+	s := accountStore(t)
+	at := time.Unix(1700000000, 0)
+	pid, err := s.ensurePlaylist(likedPlaylistName, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.replacePlaylistItems(pid, []playlistItem{{ID: "aqz-KE-bpKQ", Title: "saved by hand"}}, at); err != nil {
+		t.Fatal(err)
+	}
+	f := fakeInnerTube(t, map[string][]byte{"VLLL": accountPage(t, accountItem("hYB1qL1u0Rk", "UC0000000000000000000001", 100))}, nil)
+	a := newAccountManager(s, accountCookies(t))
+
+	a.saveState(stateWorking, "", at) // the banner says "Signed in" until this button is pressed
+	n, st, err := a.refreshLiked(context.Background(), at, false)
+	if !errors.Is(err, errPlaylistOwned) || n != 0 || st != stateWorking {
+		t.Fatalf("n=%d state=%s err=%v, want 0 working errPlaylistOwned", n, st, err)
+	}
+	if got := a.status(at).State; got != stateWorking {
+		t.Errorf("account state after the refusal = %s, want the playlist refusal left it alone", got)
+	}
+	if got := s.playlistItemCount(likedPlaylistName); got != 1 {
+		t.Errorf("the user's playlist holds %d rows after a refused sync, want their 1 still there", got)
+	}
+	if f.requests() != 0 {
+		t.Errorf("InnerTube requests=%d, want 0: the refusal is settled from the database", f.requests())
+	}
+	// Doing what the message says makes the next sync work: Library can empty the list, and an empty
+	// one is safe to own.
+	if err := s.removeFromPlaylist(pid, "aqz-KE-bpKQ"); err != nil {
+		t.Fatal(err)
+	}
+	n, st, err = a.refreshLiked(context.Background(), at.Add(time.Minute), true)
+	if err != nil || n != 1 || st != stateWorking {
+		t.Fatalf("after the user emptied the list: n=%d state=%s err=%v", n, st, err)
+	}
+	if got := s.playlistItemCount(likedPlaylistName); got != 1 {
+		t.Errorf("synced list holds %d rows, want the synced 1", got)
+	}
+}
+
 func TestRefreshLikedUses30MinTTL(t *testing.T) {
 	f := fakeInnerTube(t, map[string][]byte{"VLLL": accountPage(t, accountItem("aqz-KE-bpKQ", "", 100))}, nil)
 	a := newAccountManager(accountStore(t), accountCookies(t))
 	at := time.Unix(1700000000, 0)
-	_, _ = a.refreshLiked(context.Background(), at, false)
-	_, _ = a.refreshLiked(context.Background(), at.Add(10*time.Minute), false)
-	_, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute), false)
+	_, _, _ = a.refreshLiked(context.Background(), at, false)
+	_, _, _ = a.refreshLiked(context.Background(), at.Add(10*time.Minute), false)
+	_, _, _ = a.refreshLiked(context.Background(), at.Add(31*time.Minute), false)
 	if f.hit("VLLL") != 2 {
 		t.Fatalf("hits=%d", f.hit("VLLL"))
 	}

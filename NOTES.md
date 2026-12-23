@@ -220,6 +220,22 @@
   videos watched to the end — either a `watch_events` session marked completed or a LanTube resume
   row at ≥95 % of the duration (`store.go:finishedVideoIDs`) — then cap at 30 rows, so Home and
   Library don't repeat the same cards.
-- **Worktree gotcha**: copying `web/node_modules` into a git worktree can arrive as
-  `web/node_modules/node_modules/…`; Vite then bundles two preact copies and the app dies at load
-  with `Cannot read properties of undefined (reading '__H')`. Delete the nested tree.
+- **The Liked sync owns only the list it created.** `playlists.synced` (0 = the user's, 1 = the
+  sync's) decides who may rewrite the list called *Liked videos*: `ensureSyncedPlaylist` replaces
+  rows in its own list and takes a user's list over only once it holds no rows, so the refusal
+  ("remove its videos in Library, then sync again") is something Library can actually do — and
+  Library's label and remove buttons come from the same flag, not from the name. A database that
+  already had that list predates the flag, when the sync was the only thing that ever created one,
+  so the run that adds the column marks it owned; a list created after that stays protected across
+  restarts.
+- **`?fresh` is `1` or `true`, nothing else**: `?fresh=0` and `?fresh=false` read the cache instead
+  of spending a logged-in page.
+- **A cancelled import leaves the account state alone** (the phone navigated away; YouTube told us
+  nothing) instead of writing `unavailable` — the same guard `fetchPage` has.
+- **`watch_events` is indexed on `video_id` and `started_at`**: every few seconds of playback looks
+  the newest session for that video up, and History reads the newest 50 by date; both were full
+  scans of a table nothing prunes.
+- **Known limits, accepted**: one watch session per video is shared by all devices, so two people
+  watching the same video advance one row (it only feeds the recommendation filter); a page that
+  parses to zero cards still gets the whole-body bot-marker scan, so an all-Shorts Home page with a
+  title containing "captcha" would still trip the 24 h stop — bounded by *Try again*.

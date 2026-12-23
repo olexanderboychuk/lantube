@@ -241,41 +241,45 @@ func (a *accountManager) refreshYTHistory(ctx context.Context, now time.Time, fr
 	return len(items), stateWorking
 }
 
-func (a *accountManager) refreshLiked(ctx context.Context, now time.Time, fresh bool) (int, accountState) {
+// refreshLiked replaces the local "Liked videos" list with the account's. The third result is an
+// error the caller must show the user (a playlist of theirs is in the way), not an account problem.
+func (a *accountManager) refreshLiked(ctx context.Context, now time.Time, fresh bool) (int, accountState, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.blocked(now) {
-		return 0, stateBlocked
+		return 0, stateBlocked, nil
 	}
 	if !fresh && a.cached("liked", now, ytLibraryTTL) {
-		return a.likedCount(), a.currentStateValue()
+		return a.likedCount(), a.currentStateValue(), nil
+	}
+	// Checked before the request: a user playlist under this name is settled from the database, and
+	// finding it after the fetch would spend a logged-in page to deliver a refusal.
+	pid, err := a.store.ensureSyncedPlaylist(likedPlaylistName, now)
+	if err != nil {
+		return 0, a.currentStateValue(), err
 	}
 	items, _, st, err := a.fetchPage(ctx, now, likedBrowseID, "", "", a.likedCount())
 	if err != nil {
-		return 0, st
+		return 0, st, err
 	}
 	if st != stateWorking {
 		a.saveState(st, stateMessage(st), now)
-		return 0, st
+		return 0, st, nil
 	}
 	a.saveState(stateWorking, "", now)
 	if len(items) > 100 {
 		items = items[:100]
 	}
-	pid, err := a.store.ensurePlaylist(likedPlaylistName, now)
-	if err == nil {
-		playlist := make([]playlistItem, len(items))
-		for i, it := range items {
-			playlist[i] = playlistItem{ID: it.ID, Title: it.Title, Thumbnail: it.Thumbnail, Channel: it.Channel, Duration: it.Duration}
-		}
-		err = a.store.replacePlaylistItems(pid, playlist, now)
+	playlist := make([]playlistItem, len(items))
+	for i, it := range items {
+		playlist[i] = playlistItem{ID: it.ID, Title: it.Title, Thumbnail: it.Thumbnail, Channel: it.Channel, Duration: it.Duration}
 	}
-	if err != nil {
+	if err := a.store.replacePlaylistItems(pid, playlist, now); err != nil {
 		a.saveState(stateUnavailable, err.Error(), now)
-		return 0, stateUnavailable
+		return 0, stateUnavailable, err
 	}
 	a.lastFetch["liked"] = now
-	return len(items), stateWorking
+	return len(items), stateWorking, nil
 }
 
 func stateMessage(st accountState) string {
@@ -407,6 +411,11 @@ func (a *accountManager) importSubscriptions(ctx context.Context, now time.Time)
 	for {
 		body, status, err := ytBrowse(ctx, jar, subscriptionsBrowseID, "", continuation)
 		if err != nil {
+			if ctx.Err() != nil {
+				// The phone navigated away mid-import. YouTube told us nothing about the account, so
+				// the state row keeps whatever the last completed fetch said.
+				return report, a.currentStateValue(), err
+			}
 			a.saveState(stateUnavailable, err.Error(), now)
 			return report, stateUnavailable, err
 		}

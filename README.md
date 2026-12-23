@@ -218,6 +218,7 @@ curl -s localhost:8060/api/account | head -c 120                                
 | *Cookies expired or rejected* | YouTube rotated the session: export again from a private window. Cached rows stay on screen |
 | *YouTube is rate-limiting this account* | bot check → no logged-in request for 24 h, cached rows only; *Try again* in Settings lifts it early |
 | Recommendations or history look stale | expected: account screens fetch only when you press Refresh |
+| *Sync Liked videos* says the playlist is yours | you made your own list named "Liked videos": remove its videos in Library and press Sync again — an empty list is safe to take over, a full one is never rewritten |
 
 ## Repository info (GitHub About box)
 

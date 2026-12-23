@@ -95,6 +95,12 @@ func TestRecommendedFreshHitsOnce(t *testing.T) {
 	if n := f.requests(); n != 1 {
 		t.Errorf("second plain GET made %d requests, want still 1", n)
 	}
+	// A caller that says no still means no: only 1/true spends a page.
+	get(t, mux, "/api/recommended?fresh=0")
+	get(t, mux, "/api/recommended?fresh=false")
+	if n := f.requests(); n != 1 {
+		t.Errorf("?fresh=0 and ?fresh=false made %d requests in total, want still 1", n)
+	}
 	// Refresh inside the 10 minute TTL still means the user asked for a new page.
 	get(t, mux, "/api/recommended?fresh=1")
 	if n := f.requests(); n != 2 {

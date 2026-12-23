@@ -3,6 +3,8 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // pure Go, no cgo
@@ -104,6 +106,22 @@ func openStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// synced marks the playlists LanTube may rewrite from YouTube (Liked videos). A list the user
+	// made by hand keeps 0, so no button press can delete what they saved. SQLite answers
+	// "duplicate column name" once the column exists.
+	if _, err := db.Exec(`ALTER TABLE playlists ADD COLUMN synced INTEGER NOT NULL DEFAULT 0`); err != nil {
+		if !strings.Contains(err.Error(), "duplicate column name") {
+			db.Close()
+			return nil, err
+		}
+	} else if _, err := db.Exec(`UPDATE playlists SET synced=1 WHERE name=?`, likedPlaylistName); err != nil {
+		// Only on the run that added the column: a "Liked videos" list already in the database can
+		// only have come from the account sync, since LanTube's UI never creates a playlist - the
+		// API does. Left at 0 it would read as the user's own and the sync would refuse on every
+		// upgraded box. A list created from now on stays at 0 and is protected.
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS playlist_items(
 		playlist_id INTEGER NOT NULL,
 		video_id TEXT NOT NULL,
@@ -144,6 +162,17 @@ func openStore(path string) (*Store, error) {
 		completed INTEGER NOT NULL DEFAULT 0)`); err != nil {
 		db.Close()
 		return nil, err
+	}
+	// A heartbeat looks the newest session up by video every few seconds of playback, and History
+	// reads the newest 50 sessions by date: without these the whole table is scanned either way.
+	for _, idx := range []string{
+		`CREATE INDEX IF NOT EXISTS watch_events_video ON watch_events(video_id)`,
+		`CREATE INDEX IF NOT EXISTS watch_events_started ON watch_events(started_at)`,
+	} {
+		if _, err := db.Exec(idx); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS account_state(
 		id INTEGER PRIMARY KEY CHECK(id=1),
@@ -542,9 +571,10 @@ type playlistItem struct {
 }
 
 type playlistEntry struct {
-	ID    int64          `json:"id"`
-	Name  string         `json:"name"`
-	Items []playlistItem `json:"items"`
+	ID     int64          `json:"id"`
+	Name   string         `json:"name"`
+	Synced bool           `json:"synced"` // written by the YouTube sync, so Library can tell it apart
+	Items  []playlistItem `json:"items"`
 }
 
 func (s *Store) ensurePlaylist(name string, at time.Time) (int64, error) {
@@ -557,8 +587,39 @@ func (s *Store) ensurePlaylist(name string, at time.Time) (int64, error) {
 	return id, err
 }
 
+// errPlaylistOwned is the YouTube sync meeting a playlist the user still has videos in: replacing
+// its rows would delete what they saved there, so the sync says what to do instead.
+var errPlaylistOwned = errors.New(`a playlist named "Liked videos" is yours — remove its videos in Library, then sync again`)
+
+// ensureSyncedPlaylist returns the id of the playlist the YouTube sync owns under name, creating it
+// when nothing has that name yet. A list no sync created is the user's: the sync takes it over only
+// once it holds no rows, which is exactly what Library can do with its remove buttons.
+func (s *Store) ensureSyncedPlaylist(name string, at time.Time) (int64, error) {
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO playlists(name, created_at, synced) VALUES(?,?,1)`, name, at.Unix()); err != nil {
+		return 0, err
+	}
+	var id int64
+	var synced int
+	if err := s.db.QueryRow(`SELECT id, synced FROM playlists WHERE name=?`, name).Scan(&id, &synced); err != nil {
+		return 0, err
+	}
+	if synced == 0 {
+		var rows int
+		if err := s.db.QueryRow(`SELECT count(*) FROM playlist_items WHERE playlist_id=?`, id).Scan(&rows); err != nil {
+			return 0, err
+		}
+		if rows > 0 {
+			return 0, errPlaylistOwned
+		}
+		if _, err := s.db.Exec(`UPDATE playlists SET synced=1 WHERE id=?`, id); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
+}
+
 func (s *Store) listPlaylists() []playlistEntry {
-	rows, err := s.db.Query(`SELECT id, name FROM playlists ORDER BY created_at`)
+	rows, err := s.db.Query(`SELECT id, name, synced FROM playlists ORDER BY created_at`)
 	if err != nil {
 		return nil
 	}
@@ -566,7 +627,7 @@ func (s *Store) listPlaylists() []playlistEntry {
 	var out []playlistEntry
 	for rows.Next() {
 		var p playlistEntry
-		if rows.Scan(&p.ID, &p.Name) != nil {
+		if rows.Scan(&p.ID, &p.Name, &p.Synced) != nil {
 			continue
 		}
 		out = append(out, p)

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,6 +155,59 @@ func TestFeedMergeAndStale(t *testing.T) {
 	}
 	if feed := store.feed(10); len(feed) != 2 {
 		t.Fatalf("feed after unsubscribe: %d", len(feed))
+	}
+}
+
+// TestLikedPlaylistSurvivesTheUpgrade pins both halves of the synced column landing on a database
+// that already has data: the "Liked videos" list the earlier sync created keeps syncing, and one the
+// user made afterwards stays theirs however often the server restarts.
+func TestLikedPlaylistSurvivesTheUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE playlists(
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL UNIQUE,
+		created_at INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO playlists(name, created_at) VALUES(?,1700000000)`, likedPlaylistName); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ensureSyncedPlaylist(likedPlaylistName, time.Unix(1700000000, 0)); err != nil {
+		t.Errorf("after the upgrade the sync refuses the list it created before: %v", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM playlists WHERE name=?`, likedPlaylistName); err != nil {
+		t.Fatal(err)
+	}
+	user, err := s.ensurePlaylist(likedPlaylistName, time.Unix(1700000001, 0)) // made after the upgrade
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.addToPlaylist(user, playlistItem{ID: testID, Title: "saved by hand"}, time.Unix(1700000001, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if _, err := s2.ensureSyncedPlaylist(likedPlaylistName, time.Unix(1700000002, 0)); !errors.Is(err, errPlaylistOwned) {
+		t.Errorf("restart re-marked the user's list as sync-owned: %v", err)
 	}
 }
 

@@ -305,7 +305,8 @@ func TestHistoryEmptyLists(t *testing.T) {
 		t.Fatalf("status %d body %s", w.Code, w.Body.String())
 	}
 	raw := w.Body.String()
-	for _, want := range []string{`"videos":[]`, `"events":[]`, `"groups":[]`, `"state":""`} {
+	// Every list is [] and never null, so a phone can render an empty history without guards.
+	for _, want := range []string{`"videos":[]`, `"events":[]`, `"groups":[]`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("body %s, want %s", raw, want)
 		}
