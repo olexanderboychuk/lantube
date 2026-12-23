@@ -152,6 +152,12 @@ export function Home() {
       const rec = await getJSON('/api/recommended?fresh=1')
       setData(d => ({ ...d, rec }))
     } catch (e) { setErr(e.message) }
+    // That fetch is also what tells us whether the account works again or got blocked, so the
+    // state line is re-read instead of staying whatever the page loaded with.
+    try {
+      const acct = await getJSON('/api/account')
+      setData(d => ({ ...d, acct }))
+    } catch { /* the line stays as shown */ }
     setRefreshing(false)
   }
   return (
@@ -191,6 +197,9 @@ export function Home() {
 
 export function History() {
   const [data, setData] = useState(null)
+  // The account's own history is the one section that may cost a page fetch, so it loads on its
+  // own: the day groups are on screen straight away and this fills in behind them.
+  const [yt, setYt] = useState(null)
   const [err, setErr] = useState('')
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -199,7 +208,11 @@ export function History() {
     setData(null)
     try { setData(await getJSON('/api/history')) } catch (e) { setErr(e.message) }
   }
-  useEffect(load, [])
+  const loadYT = async () => {
+    // No fresh=1: the server keeps this kind for ytLibraryTTL and only one fetch per kind runs.
+    try { setYt((await getJSON('/api/youtube/history')).videos) } catch { setYt([]) }
+  }
+  useEffect(() => { load(); loadYT() }, [])
   const remove = async (videoId) => {
     try {
       await sendJSON(`/api/history/${videoId}`, 'DELETE')
@@ -243,11 +256,11 @@ export function History() {
               ))}
             </section>
           ))}
-          {data.groups.length === 0 && data.fromYouTube.length === 0 &&
+          {data.groups.length === 0 && yt !== null && yt.length === 0 &&
             <p class="empty">Nothing watched yet on this device.</p>}
 
           <h2>From YouTube</h2>
-          {data.fromYouTube.length ? data.fromYouTube.map(v => v.group ? (
+          {yt === null ? <SkeletonList rows={3} /> : yt.length ? yt.map(v => v.group ? (
             <div class="hrow" key={v.id}>
               <VideoCard v={v} />
               <small class="rowsub">{v.group}</small>

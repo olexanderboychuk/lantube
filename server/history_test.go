@@ -119,11 +119,10 @@ func TestVideoResponseCarriesResume(t *testing.T) {
 }
 
 type historyBody struct {
-	Videos      []historyEntry `json:"videos"`
-	Events      []watchEvent   `json:"events"`
-	Groups      []watchGroup   `json:"groups"`
-	FromYouTube []ytItem       `json:"fromYouTube"`
-	State       string         `json:"state"`
+	Videos []historyEntry `json:"videos"`
+	Events []watchEvent   `json:"events"`
+	Groups []watchGroup   `json:"groups"`
+	State  string         `json:"state"`
 }
 
 func historyReq(t *testing.T, store *Store, method, path string) *httptest.ResponseRecorder {
@@ -267,18 +266,6 @@ func TestHistoryEventUnknownDuration(t *testing.T) {
 	}
 }
 
-func TestHistoryFromYouTubeSection(t *testing.T) {
-	store := newTestStore(t)
-	items := []ytItem{{ID: testID, Title: "One"}, {ID: "AAAAAAAAAAA", Title: "Two"}}
-	if err := store.replaceYTItems("yt_history", items, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	got := getHistory(t, store).FromYouTube
-	if len(got) != 2 || got[0].ID != testID || got[1].ID != "AAAAAAAAAAA" {
-		t.Fatalf("fromYouTube = %+v, want the two seeded items in feed order", got)
-	}
-}
-
 func TestHistoryDeleteOneAndClear(t *testing.T) {
 	store := newTestStore(t)
 	now := time.Now()
@@ -318,7 +305,7 @@ func TestHistoryEmptyLists(t *testing.T) {
 		t.Fatalf("status %d body %s", w.Code, w.Body.String())
 	}
 	raw := w.Body.String()
-	for _, want := range []string{`"videos":[]`, `"events":[]`, `"groups":[]`, `"fromYouTube":[]`, `"state":""`} {
+	for _, want := range []string{`"videos":[]`, `"events":[]`, `"groups":[]`, `"state":""`} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("body %s, want %s", raw, want)
 		}

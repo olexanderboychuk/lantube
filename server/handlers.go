@@ -244,18 +244,13 @@ func handleHistoryGet(store *Store) http.HandlerFunc {
 		if groups == nil {
 			groups = []watchGroup{}
 		}
-		fromYT := store.ytItems("yt_history", 50)
-		if fromYT == nil {
-			fromYT = []ytItem{}
-		}
 		state, _, _, _ := store.accountStateRow()
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
-			"videos":      videos,
-			"events":      events,
-			"groups":      groups,
-			"fromYouTube": fromYT,
-			"state":       string(state),
+			"videos": videos,
+			"events": events,
+			"groups": groups,
+			"state":  string(state),
 		})
 	}
 }
