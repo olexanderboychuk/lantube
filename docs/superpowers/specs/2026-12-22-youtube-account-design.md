@@ -82,8 +82,21 @@ Who it's for: him, on his own Wi-Fi, phone-first.
   `watch_events` give precise times; YouTube supplies order and the day label.
 - Home really contains ads (`adSlotRenderer`, `adBadgeViewModel`, `inFeedAdLayoutRenderer`): the
   walker drops them. Shorts arrive as `shortsLockupViewModel` (own `overlayMetadata.primaryText`).
-  Continuation token, if paging is wanted: `continuationItemRenderer.continuationEndpoint
-  .continuationCommand.token`.
+- Continuation tokens come in **two** shapes (both measured): `continuationItemRenderer
+  .continuationEndpoint.continuationCommand.token` on `FEwhat_to_watch`, `FEhistory` and
+  `FEsubscriptions`, and `continuationItemViewModel.continuationCommand.innertubeCommand
+  .continuationCommand.token` on `VLLL` (which has no `continuationItemRenderer` at all).
+- Cards repeat: the subscriptions grid shows the same video inside a `richSectionRenderer`/
+  `richShelfRenderer` shelf and in the plain grid (110 kept lockups, 104 distinct). History repeats a
+  video on purpose, once per date group. Dedupe by `video id + group`.
+- A live channel's card has no `browseEndpoint` under the avatar (its `onTap` is a `watchEndpoint`);
+  the channel id hangs off the byline instead, at `metadataParts[].text.commandRuns[0].onTap
+  .innertubeCommand.browseEndpoint.browseId` (10 of 110 subscriptions cards). Collab cards
+  (`image.avatarStackViewModel` → `showDialogCommand` list) genuinely have no single channel and stay
+  without a channel id (5 cards).
+- `FEhistory` renders 6 watched entries as legacy `videoRenderer`, not `lockupViewModel` — all
+  sub-minute hashtag Shorts, so the walker does not collect them.
+
 - Same cookie file through yt-dlp: `--flat-playlist` on `https://www.youtube.com/feed/history`
   returned real video ids, so the export is valid and yt-dlp stays a workable fallback engine.
 - Cookie export, per the yt-dlp wiki: private/incognito window → log into YouTube → visit
