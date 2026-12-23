@@ -46,7 +46,7 @@ func walkBrowse(body []byte) (items []ytItem, continuation string, hasSignIn boo
 		return nil, "", false
 	}
 	hasSignIn = bytes.Contains(body, []byte(`"signInEndpoint"`))
-	w := &browseWalker{}
+	w := &browseWalker{seen: map[string]bool{}}
 	w.walk(doc, "", 0)
 	return w.items, w.continuation, hasSignIn
 }
@@ -54,6 +54,7 @@ func walkBrowse(body []byte) (items []ytItem, continuation string, hasSignIn boo
 type browseWalker struct {
 	items        []ytItem
 	continuation string
+	seen         map[string]bool
 }
 
 // Depth is capped: these pages are 3-12 MB trees and a nested command chain must not run away.
@@ -65,21 +66,30 @@ func (w *browseWalker) walk(node any, group string, depth int) {
 	case map[string]any:
 		if lk, ok := v["lockupViewModel"].(map[string]any); ok {
 			if it, ok := lockupItem(lk, group); ok {
-				w.items = append(w.items, it)
+				// A subscriptions shelf (richSectionRenderer) repeats cards the grid already has.
+				if key := it.ID + "\x00" + it.Group; !w.seen[key] {
+					w.seen[key] = true
+					w.items = append(w.items, it)
+				}
 			}
 			return
 		}
+		// Two token shapes, both measured: FEwhat_to_watch/FEhistory/FEsubscriptions use
+		// continuationItemRenderer, the liked-videos page uses continuationItemViewModel.
 		if c, ok := v["continuationItemRenderer"].(map[string]any); ok {
 			if w.continuation == "" {
 				w.continuation = pathStr(c, "continuationEndpoint", "continuationCommand", "token")
 			}
 			return
 		}
-		if isr, ok := v["itemSectionRenderer"].(map[string]any); ok {
-			if h := pathStr(isr, "header", "itemSectionHeaderRenderer", "title", "simpleText"); h != "" {
-				group = h
+		if c, ok := v["continuationItemViewModel"].(map[string]any); ok {
+			if w.continuation == "" {
+				w.continuation = pathStr(c, "continuationCommand", "innertubeCommand", "continuationCommand", "token")
 			}
-			w.walk(isr["contents"], group, depth+1)
+			return
+		}
+		if isr, ok := v["itemSectionRenderer"].(map[string]any); ok {
+			w.walk(isr["contents"], pathStr(isr, "header", "itemSectionHeaderRenderer", "title", "simpleText"), depth+1)
 			return
 		}
 		for _, child := range v {
@@ -92,14 +102,22 @@ func (w *browseWalker) walk(node any, group string, depth int) {
 	}
 }
 
+// path reads a nested value, where a numeric key indexes into a list (commandRuns[0]).
 func path(n any, keys ...string) any {
 	cur := n
 	for _, k := range keys {
-		m, ok := cur.(map[string]any)
-		if !ok {
+		switch v := cur.(type) {
+		case map[string]any:
+			cur = v[k]
+		case []any:
+			i, err := strconv.Atoi(k)
+			if err != nil || i < 0 || i >= len(v) {
+				return nil
+			}
+			cur = v[i]
+		default:
 			return nil
 		}
-		cur = m[k]
 	}
 	return cur
 }
@@ -114,10 +132,13 @@ func pathSlice(n any, keys ...string) []any {
 	return a
 }
 
-// lockupItem keeps only real videos. Playlists and mixes (RD-prefixed contentId,
-// LOCKUP_CONTENT_TYPE_PLAYLIST), Shorts (shortsLockupViewModel), ads (an adSlotRenderer, or a
-// lockup whose metadata is feedAdMetadataViewModel with no contentType) and live cards never
-// survive: only a VIDEO contentType, a valid 11-char id and a lockupMetadataViewModel title do.
+// lockupItem keeps only real videos: a VIDEO contentType, a valid 11-char id and a
+// lockupMetadataViewModel title. The two ad lockups in the captures sit inside adSlotRenderer and
+// carry real video ids, but they have no contentType and their metadata is feedAdMetadataViewModel,
+// so those two checks reject them. Shorts (shortsLockupViewModel, also nested in reelShelfRenderer)
+// and live cards ("85 watching") are never lockupViewModel cards, so they never reach here.
+// shortcut: FEhistory also renders 6 watched entries as legacy videoRenderer (all sub-minute
+// hashtag Shorts); if YouTube applies that shape to regular videos they need a second collector.
 func lockupItem(lk map[string]any, group string) (ytItem, bool) {
 	if pathStr(lk, "contentType") != "LOCKUP_CONTENT_TYPE_VIDEO" {
 		return ytItem{}, false
@@ -158,6 +179,13 @@ func lockupItem(lk map[string]any, group string) (ytItem, bool) {
 			case it.Channel == "":
 				it.Channel = text
 			}
+			// Live channels put the browseId on the byline's commandRuns, not on the avatar,
+			// whose onTap is a watchEndpoint.
+			if it.ChannelID == "" {
+				if cid := pathStr(part, "text", "commandRuns", "0", "onTap", "innertubeCommand", "browseEndpoint", "browseId"); validChannelID(cid) {
+					it.ChannelID = cid
+				}
+			}
 		}
 	}
 	if live {
@@ -183,9 +211,11 @@ func lockupItem(lk map[string]any, group string) (ytItem, bool) {
 	return it, true
 }
 
+// The vocabulary is the 560 distinct metadata parts of the real captures: counts are always
+// 1.1K/1.2M/1.2B or plain digits, and only "Streamed" ever prefixes an age.
 var (
-	viewsRe = regexp.MustCompile(`^([\d.,]+)\s*([KMBkmb]|thousand|million|billion)?\s+views?$`)
-	ageRe   = regexp.MustCompile(`^(?:(?:Streamed|Premiered)\s+)?(\d[\d.,]*)\s+(minute|hour|day|week|month|year)s?\s+ago$`)
+	viewsRe = regexp.MustCompile(`^([\d.,]+)\s*([KMBkmb])?\s+views?$`)
+	ageRe   = regexp.MustCompile(`^(?:Streamed\s+)?(\d[\d.,]*)\s+(minute|hour|day|week|month|year)s?\s+ago$`)
 )
 
 func parseViews(s string) int64 {
@@ -198,11 +228,11 @@ func parseViews(s string) int64 {
 		return 0
 	}
 	switch strings.ToLower(m[2]) {
-	case "k", "thousand":
+	case "k":
 		f *= 1e3
-	case "m", "million":
+	case "m":
 		f *= 1e6
-	case "b", "billion":
+	case "b":
 		f *= 1e9
 	}
 	return int64(f)
@@ -243,15 +273,20 @@ func parseDurationText(s string) float64 {
 }
 
 // blockedMarkers are the page bodies YouTube serves instead of your feed when it decides the
-// client is a bot; each was searched for case-insensitively in the real captures.
-var blockedMarkers = []string{"unusual traffic", "exceeded_quota", "captcha", "consent"}
+// client is a bot. None of them appears in the eight real captures, so they are a cheap guard for
+// the interstitials YouTube is known to serve, not something observed here.
+var blockedMarkers = []string{"unusual traffic", "exceededquota", "captcha", "consent"}
 
 // accountStateOf is the single place that decides what a browse response means, so no handler can
-// show "Signed in" while YouTube is actually refusing the session.
+// show "Signed in" while YouTube is actually refusing the session. Parsed cards outrank the marker
+// scan: those words appear in ordinary video titles, and cards prove the session works.
 func accountStateOf(status int, body []byte, items int) accountState {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
 		return stateBlocked
+	}
+	if items > 0 {
+		return stateWorking
 	}
 	low := strings.ToLower(string(body))
 	for _, m := range blockedMarkers {
@@ -259,11 +294,8 @@ func accountStateOf(status int, body []byte, items int) accountState {
 			return stateBlocked
 		}
 	}
-	if items == 0 && bytes.Contains(body, []byte(`"signInEndpoint"`)) {
+	if bytes.Contains(body, []byte(`"signInEndpoint"`)) {
 		return stateCookiesRejected
-	}
-	if items > 0 {
-		return stateWorking
 	}
 	return stateUnavailable
 }
