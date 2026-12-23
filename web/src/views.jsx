@@ -81,13 +81,20 @@ function Toast({ toast, onAction }) {
   )
 }
 
-export function AccountState({ status }) {
-  const [tried, setTried] = useState(null)
-  const [trying, setTrying] = useState(false)
-  const s = tried || status
-  if (!s || s.state === 'working') return null
+function useToast() {
+  const [toast, setToast] = useState(null)
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 5000)
+    return () => clearTimeout(t)
+  }, [toast])
+  return [toast, setToast]
+}
+
+// The one copy for every non-working account state, shared by AccountState and the Library toasts.
+function acctCopy(s) {
   const steps = <> Export cookies from a private window signed in to YouTube and save them as <code>{s.cookiePath}</code>.</>
-  const line = {
+  return {
     no_cookies: <>No cookie file yet.{steps}</>,
     cookies_incomplete: <>The export missed the sign-in cookies.{steps}</>,
     cookies_rejected: <>Cookies expired or rejected — export them again.{steps}</>,
@@ -95,6 +102,14 @@ export function AccountState({ status }) {
       s.blockedUntil ? ` until ${new Date(s.blockedUntil * 1000).toLocaleString()}` : ''}.</>,
     unavailable: <>YouTube changed something on their side, so recommendations are unavailable for now.</>,
   }[s.state]
+}
+
+export function AccountState({ status }) {
+  const [tried, setTried] = useState(null)
+  const [trying, setTrying] = useState(false)
+  const s = tried || status
+  if (!s || s.state === 'working') return null
+  const line = acctCopy(s)
   if (!line) return null
   const tryAgain = async () => {
     setTrying(true)
@@ -299,6 +314,8 @@ export function Library() {
   const [err, setErr] = useState('')
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
+  const [acctBusy, setAcctBusy] = useState('')
+  const [toast, setToast] = useToast()
 
   const load = async (refresh = false) => {
     setErr('')
@@ -314,6 +331,31 @@ export function Library() {
     } catch (e) { setErr(e.message) }
   }
   useEffect(() => { load() }, [])
+
+  // A non-working account POST comes back without the cookie path, so its toast re-reads the
+  // status row to show the same copy Settings shows.
+  const acctMsg = async (j, done) =>
+    j.state === 'working' ? done : acctCopy(await getJSON('/api/account'))
+  const importSubs = async () => {
+    if (acctBusy) return
+    setAcctBusy('import')
+    try {
+      const j = await sendJSON('/api/account/import', 'POST')
+      setToast({ text: await acctMsg(j, `Imported ${j.added} channel${j.added === 1 ? '' : 's'}`) })
+      await load()
+    } catch (e) { setErr(e.message) }
+    setAcctBusy('')
+  }
+  const syncLiked = async () => {
+    if (acctBusy) return
+    setAcctBusy('liked')
+    try {
+      const j = await sendJSON('/api/account/liked', 'POST')
+      setToast({ text: await acctMsg(j, `Synced ${j.liked} liked video${j.liked === 1 ? '' : 's'}`) })
+      await load()
+    } catch (e) { setErr(e.message) }
+    setAcctBusy('')
+  }
 
   const addSub = async (e) => {
     e.preventDefault()
@@ -331,7 +373,12 @@ export function Library() {
 
   return (
     <>
-      <h2>Subscriptions</h2>
+      <div class="sect-head">
+        <h2>Subscriptions</h2>
+        <button class="chip" onClick={importSubs} disabled={!!acctBusy}>
+          {acctBusy === 'import' ? 'Importing' : 'Import my subscriptions'}
+        </button>
+      </div>
       <form class="addform" onSubmit={addSub}>
         <input value={input} onInput={e => setInput(e.target.value)}
           placeholder="Channel link or @name" aria-label="Channel to add" autocomplete="off" />
@@ -364,24 +411,37 @@ export function Library() {
         <a class="chip" href="#/history">Open</a>
       </div>
 
-      <h2>Playlists</h2>
-      {lists !== null && lists.map(p => (
-        <section key={p.id}>
-          <h3>{p.name}<span class="count">{p.items.length}</span></h3>
-          {p.items.length ? p.items.map(v => (
-            <div class="prow" key={v.id}>
-              <VideoCard v={v} />
-              <button aria-label={`Remove ${v.title} from ${p.name}`}
-                onClick={async () => {
-                  try {
-                    await sendJSON(`/api/playlists/${p.id}/${v.id}`, 'DELETE')
-                    await load()
-                  } catch (e) { setErr(e.message) }
-                }}><Icon name="x" /></button>
-            </div>
-          )) : <p class="empty">Save videos from the watch page and they land in Watch later.</p>}
-        </section>
-      ))}
+      <div class="sect-head">
+        <h2>Playlists</h2>
+        <button class="chip row" onClick={syncLiked} disabled={!!acctBusy}>
+          <Icon name="refresh" spin={acctBusy === 'liked'} />{acctBusy === 'liked' ? 'Syncing' : 'Sync Liked videos'}
+        </button>
+      </div>
+      {lists !== null && lists.map(p => {
+        const liked = p.name === 'Liked videos'
+        return (
+          <section key={p.id}>
+            <h3>{p.name}<span class="count">{p.items.length}</span>{
+              liked && <small>synced from YouTube</small>}</h3>
+            {p.items.length ? p.items.map(v => (
+              <div class="prow" key={v.id}>
+                <VideoCard v={v} />
+                {!liked && (
+                  <button aria-label={`Remove ${v.title} from ${p.name}`}
+                    onClick={async () => {
+                      try {
+                        await sendJSON(`/api/playlists/${p.id}/${v.id}`, 'DELETE')
+                        await load()
+                      } catch (e) { setErr(e.message) }
+                    }}><Icon name="x" /></button>
+                )}
+              </div>
+            )) : <p class="empty">{liked ? 'Nothing liked yet.'
+              : 'Save videos from the watch page and they land in Watch later.'}</p>}
+          </section>
+        )
+      })}
+      <Toast toast={toast} />
     </>
   )
 }
@@ -444,7 +504,7 @@ export function Watch({ id }) {
   const [segs, setSegs] = useState([])
   const [err, setErr] = useState('')
   const [ask, setAsk] = useState(null)
-  const [toast, setToast] = useState(null)
+  const [toast, setToast] = useToast()
   const [sb, setSb] = useState(sbSettings())
   const [prog, setProg] = useState(0)
   const [quality, setQuality] = useState(savedQuality())
@@ -565,12 +625,6 @@ export function Watch({ id }) {
     document.addEventListener('visibilitychange', onHide)
     return () => document.removeEventListener('visibilitychange', onHide)
   }, [video])
-
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(null), 5000)
-    return () => clearTimeout(t)
-  }, [toast])
 
   const save = (force) => {
     const v = videoRef.current
@@ -757,6 +811,7 @@ export function Watch({ id }) {
 export function SettingsDialog({ dialogRef }) {
   const [s, setS] = useState(sbSettings())
   const [theme, setT] = useState(savedTheme())
+  const [acct, setAcct] = useState(null)
   useEffect(() => {
     const sync = () => setS(sbSettings())
     document.addEventListener('sb-changed', sync)
@@ -767,8 +822,10 @@ export function SettingsDialog({ dialogRef }) {
     setS(sbSettings())
     document.dispatchEvent(new Event('sb-changed'))
   }
+  const readAccount = () => getJSON('/api/account').then(setAcct, () => {})
   return (
-    <dialog ref={dialogRef}>
+    <dialog ref={dialogRef}
+      onToggle={e => { if (e.currentTarget.open) readAccount() }}>
       <h3>SponsorBlock</h3>
       <p>Skip jumps past the segment. Ask shows a Skip button. Off leaves the segment in.</p>
       {SB_CATEGORIES.map(([c, name]) => (
@@ -790,6 +847,22 @@ export function SettingsDialog({ dialogRef }) {
           <option value="light">Light</option>
         </select>
       </label>
+      {acct && <>
+        <h3>YouTube account</h3>
+        <AccountState status={acct} />
+        <div class="acct-rows">
+          <span>Recommended · {acct.recommended}</span>
+          <span>Liked · {acct.liked}</span>
+          <span>YouTube history · {acct.ytHistory}</span>
+          <span>Channels · {acct.channels}</span>
+          <span>Cookies · <code>{acct.cookiePath}</code></span>
+          <span>{!acct.lastFetched || acct.recommended + acct.ytHistory + acct.liked === 0
+            ? 'Counts never fetched'
+            : `Updated ${fmtAgo(acct.lastFetched)}`}</span>
+          {acct.insecurePermissions && <span class="warn">
+            Cookie file is readable by other users on this machine — chmod 600 it.</span>}
+        </div>
+      </>}
       <button class="btn" onClick={() => dialogRef.current?.close()}>Close</button>
     </dialog>
   )

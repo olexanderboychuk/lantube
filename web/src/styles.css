@@ -238,7 +238,8 @@ a.v small.chan{color:var(--ink2)}
 /* settings sheet */
 dialog{
   border:1px solid var(--hair);border-radius:16px;background:var(--sheet);color:var(--ink);
-  padding:16px;width:min(420px,calc(100vw - 32px));box-shadow:var(--shadow);overscroll-behavior:contain
+  padding:16px;width:min(420px,calc(100vw - 32px));box-shadow:var(--shadow);overscroll-behavior:contain;
+  max-height:calc(100vh - 32px);overflow:auto
 }
 dialog h3{font-size:15px;margin:20px 0 4px}
 dialog > h3:first-child{margin-top:0}
@@ -284,6 +285,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .sect-head h2{flex:1;min-width:0}
 section > h3{display:flex;align-items:baseline;gap:8px;padding:8px var(--pad)}
 section > h3 .count{font:12px/16px var(--mono);color:var(--mut);font-variant-numeric:tabular-nums}
+section > h3 small{font-size:12px;line-height:16px;font-weight:400;color:var(--mut)}
 .prow{display:flex;align-items:center;padding-right:8px}
 .prow a{flex:1;min-width:0}
 .prow button{min-width:40px;min-height:40px;padding:9px;border-radius:50%;color:var(--mut)}
@@ -301,3 +303,10 @@ section > h3 .count{font:12px/16px var(--mono);color:var(--mut);font-variant-num
 .hrow a.v{padding-bottom:4px}
 .rowsub{display:block;padding:0 var(--pad) 20px;color:var(--mut);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}
 .hist-actions{display:flex;flex-wrap:wrap;gap:8px;padding:8px var(--pad) 4px}
+dialog .acct{padding:0 0 8px}
+.acct-rows{
+  display:grid;gap:4px;padding:4px 0 12px;color:var(--ink2);
+  font-size:13px;line-height:18px;font-variant-numeric:tabular-nums
+}
+.acct-rows code{font:12px/18px var(--mono);word-break:break-all}
+.warn{color:var(--err);font-size:12px;line-height:18px}
