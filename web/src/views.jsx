@@ -661,7 +661,6 @@ export function Watch({ id }) {
   const handled = useRef(new Set()) // segments already acted on in this mount
   const lastId = useRef('')
   const [busy, setBusy] = useState(false)
-  const [embed, setEmbed] = useState(false)
   const [alang, setAlang] = useState(savedAudioLang())
   const [alangs, setAlangs] = useState([]) // hls.js audio renditions, deduped by language
   const [audioMode, setAudioMode] = useState(false)
@@ -688,7 +687,6 @@ export function Watch({ id }) {
       resumed.current = false
       handled.current = new Set()
       setAudioMode(false)
-      setEmbed(false)
       setAlangs([])
       audioURL.current = ''
       msPos.current = -9
@@ -1115,21 +1113,6 @@ export function Watch({ id }) {
         <h2>Could not open video</h2>
         {qrow}
         <ErrorBox msg={err} onRetry={load} />
-        {embed ? (
-          <>
-            <div class="embed">
-              <iframe src={`https://www.youtube.com/embed/${id}?autoplay=1&rel=0&playsinline=1`}
-                title="YouTube player"
-                allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen />
-            </div>
-            <p class="meta-line">Plays from youtube.com directly: no cache, no SponsorBlock, no resume;
-              YouTube may show ads, and some videos refuse embedding.</p>
-          </>
-        ) : (
-          <div class="qrow">
-            <button class="qbtn" onClick={() => setEmbed(true)}>Try YouTube's own player</button>
-          </div>
-        )}
       </>
     )
   }

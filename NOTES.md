@@ -240,7 +240,7 @@
   parses to zero cards still gets the whole-body bot-marker scan, so an all-Shorts Home page with a
   title containing "captcha" would still trip the 24 h stop — bounded by *Try again*.
 
-## Player: audio tracks + embed fallback (2026-12-23)
+## Player: audio tracks (2026-12-23)
 
 - Measured on a dubbed video (hUYP14z7zOQ): ONE HLS master carries all 21 dubbed
   audio renditions (`EXT-X-MEDIA TYPE=AUDIO`, NAME + LANGUAGE, ~2 bitrate ladders
@@ -259,11 +259,10 @@
   HLS gets no chips — AVPlayer's own control menu carries the languages
   [INFERENCE: not measured here]. Whole-file mode needed nothing: yt-dlp's
   `ba[ext=m4a]` already picks the "English original (default)" track (measured).
-- Official embedded player: an error-state escape hatch ("Try YouTube's own
-  player"), NOT the primary player. An iframe streams from youtube.com to the
-  phone directly — bypassing the proxy, disk cache, SponsorBlock and resume, with
-  ads and a hard failure on embed-disabled videos (error 150); its value is
-  rescuing the two failures LanTube cannot fix (bot-check, no H.264 ladder).
+- Official embedded player was built as an error-state escape hatch, then removed
+  on request (2026-12-23): the iframe streams from youtube.com to the phone
+  directly — bypassing the proxy, disk cache, SponsorBlock and resume, with ads
+  and a hard failure on embed-disabled videos (error 150).
 - Decision: no full custom controls overlay. Every source plays in native
   `<video>` (Range mp4 + HLS), iOS fullscreen/PiP need the native layer, and the
   app already owns the parts that matter (quality chips, seek bar with segment
