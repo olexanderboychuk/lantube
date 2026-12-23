@@ -3,8 +3,10 @@
 **Private YouTube on your home network.** A self-hosted, mobile-first web app for watching
 YouTube on your home Wi-Fi: no ads, SponsorBlock segment skipping, resume-where-you-left-off
 history, subscriptions feed, Watch later, HD streaming and a PWA you can install on iPhone and
-Android. One Go binary + SQLite + yt-dlp, fronted by Caddy HTTPS. No Docker, no cloud, no
-accounts — nothing leaves your LAN except the video requests themselves.
+Android. Optional: point one cookie file at your real YouTube account and Home recommends from it,
+History shows what you watched on other devices, and Liked videos sync in. One Go binary + SQLite +
+yt-dlp, fronted by Caddy HTTPS. No Docker, no cloud, no sign-in — nothing leaves your LAN except
+the video requests themselves.
 
 > Note: unofficial YouTube clients violate YouTube's Terms of Service. Keep this private,
 > LAN-only, and never expose it to the internet.
@@ -17,6 +19,9 @@ accounts — nothing leaves your LAN except the video requests themselves.
   serves.
 - **No ads in the player**: SponsorBlock segments are marked on the seek bar, auto-skipped or
   offered with Undo/Ask, per category.
+- **Your YouTube, not a random one**: recommendations, your watch history from other devices,
+  Liked videos and your subscription list come from your account. Optional — switched on by a
+  cookie file next to the database, and used for those screens only, never for playback.
 - **Plays everywhere**: whole-file H.264/AAC (≤360p) for maximum device compatibility, HLS
   ladder (up to 1080p+) for quality — iPhone uses native HLS, everything else hls.js. The app
   installs to the home screen as a PWA over LAN HTTPS.
@@ -48,6 +53,7 @@ flowchart LR
 | Playback | HLS streaming (1080p ladder, capped per quality chip), 360p whole-file fallback, resume position |
 | SponsorBlock | segment marks, auto-skip / ask / off per category, Undo toast |
 | Library | subscriptions feed (channel RSS), channel pages, Watch later, search (ytsearch15) |
+| YouTube account (optional) | recommendations on Home, real watch history, Liked videos, subscription import; cookies for those screens only, fetched on demand |
 | UI | dark / light / system theme, mobile-first layout, installable PWA (iPhone + Android) |
 | Server-side safety | ID validation everywhere, no shell-built commands, LAN-only, one extraction at a time |
 
@@ -101,6 +107,41 @@ secure origin. Caddy provides LAN HTTPS with its own certificate authority:
 After install the app launches full-screen with its own icon. Offline it opens to the app
 shell (API screens show an error with Retry — live playback needs Wi-Fi, by definition).
 
+## YouTube account (optional)
+
+Home can recommend from your real account, History can show what you watched on your phone or TV,
+and Library can sync your Liked videos and the channels you follow. None of it happens until you
+put a cookie export next to the database (same directory as `-db`, so `data/cookies.txt` here):
+
+```sh
+chmod 600 data/cookies.txt     # Netscape cookies.txt, gitignored, never leaves the machine
+```
+
+**Exporting the cookies** — the result is the Netscape file yt-dlp's `--cookies` option reads
+([Authentication Options](https://github.com/yt-dlp/yt-dlp?tab=readme-ov-file#authentication-options)):
+
+1. Open a **private/incognito** window and sign in to YouTube.
+2. Visit `https://www.youtube.com/robots.txt`.
+3. Export **youtube.com** cookies with any "get cookies.txt" extension.
+4. Close that window. Don't reuse that session — YouTube rotates cookies in open tabs, which is
+   also why building the file with `--cookies-from-browser` stops working quickly.
+5. Save it as `<db dir>/cookies.txt`, `chmod 600`, restart LanTube. Settings → *YouTube account*
+   then shows what it knows; without the file every screen still works and says `no_cookies`.
+
+**What the cookies are used for**: recommendations, YouTube watch history, Liked videos, and reading
+the list of channels you follow. Search, playback, HLS and SponsorBlock stay cookieless exactly as
+before, so age-restricted videos stay unavailable and what YouTube sees from LanTube stays small.
+
+**What LanTube never does with your account**: no likes, no subscribes, no deletes, no playlist or
+history clears, no watch-progress reports. It reads four pages and writes nothing back.
+
+**Ban risk — read this**: sending logged-in requests from anything other than YouTube's own apps
+breaks YouTube's Terms of Service, and YouTube can rate-limit or temporarily block the account.
+LanTube keeps the exposure as small as it can: account data is fetched **only** when you press
+Refresh (never automatically), one request at a time, and any bot check starts a 24-hour hard stop
+in which no logged-in request is made at all (*Try again* in Settings lifts it early). That still
+isn't a guarantee: use an account you can afford to lose, or leave the file away.
+
 ## Deploy on the MacBook (the actual target)
 
 ```sh
@@ -126,6 +167,7 @@ Caddy data dir).
 cd server && go test ./...          # ID validation, Range proxying, SponsorBlock, RSS feed, playlists
 curl -s -o /dev/null -D - -H 'Range: bytes=0-1023' http://localhost:8060/api/stream/aqz-KE-bpKQ | head -4   # expect 206
 curl -sk https://localhost:8443/api/hls/aqz-KE-bpKQ?quality=720 | grep -c '#EXT-X-STREAM'                     # >0 = HLS master
+curl -s localhost:8060/api/account | head -c 120                                                              # "state":"no_cookies" without a cookie file
 ```
 
 ## API
@@ -139,16 +181,26 @@ curl -sk https://localhost:8443/api/hls/aqz-KE-bpKQ?quality=720 | grep -c '#EXT-
 | `GET /api/gp/{token}` | media proxy for manifest children; YouTube URLs never reach the client |
 | `GET /api/search?q=` | `ytsearch15`, cached 30 min |
 | `GET /api/recent` | continue-watching / last 20 cached videos |
-| `GET, PUT /api/history` | watch progress |
+| `GET, PUT /api/history` | resume rows + watch sessions grouped by day |
+| `DELETE /api/history`, `DELETE /api/history/{id}` | clear one video's history, or all of it |
 | `GET, POST /api/subscriptions`, `DELETE /api/subscriptions/{channelId}` | subscribe; accepts UC id, `@handle` or channel URL |
-| `GET /api/feed?fresh=1` | merged subscription feed (30 min per-channel cache) |
+| `GET /api/feed?refresh=1` | merged subscription feed (30 min per-channel cache; refresh refreshes up to 6 stale channels) |
 | `GET /api/channels/{channelId}` | channel page data (≤30 recent videos) |
 | `GET, POST /api/playlists`, `DELETE /api/playlists/{id}/{videoId}` | saved videos (default list: Watch later) |
+| `GET /api/account` | account state + cached counts; never touches the network |
+| `GET /api/recommended?fresh=1` | cached recommendations (`fresh=1` re-fetches) |
+| `GET /api/youtube/history?fresh=1` | cached YouTube watch history (`fresh=1` re-fetches) |
+| `POST /api/account/import` | follow the channels your account follows (up to 200 added) |
+| `POST /api/account/liked` | sync the *Liked videos* playlist (up to 100 rows) |
+| `POST /api/account/try` | lift the 24-hour hard stop and try again |
 
 ## Data & privacy
 
 - Everything lives in `data/`: `lantube.db` (SQLite: history, subs, playlists, caches) and
   `videos/*.mp4` (LRU-capped by `-cache-mb`).
+- `data/cookies.txt` (optional) is your YouTube session. Mode 600 (checked, warned about in Settings,
+  never forced), gitignored, read by the account screens only; its contents never appear in logs, API
+  responses, SQLite rows or the app bundle.
 - LAN only: no port forwarding, no auth (add a PIN if guests use your Wi-Fi).
 - HTTPS uses Caddy's private CA; trust it only on your own devices.
 
@@ -162,6 +214,10 @@ curl -sk https://localhost:8443/api/hls/aqz-KE-bpKQ?quality=720 | grep -c '#EXT-
 | iPhone has no install option | you're on `http://` — use `https://…:8443` |
 | HLS stalls on older iPhone | server already forces avc1-only masters for iOS; if it still stalls, switch quality chip to 360p (whole-file mode) |
 | Videos saved before channel feature show no Subscribe button | old cached metadata; it refreshes automatically on cache expiry |
+| Home says *No cookie file yet* | the account screens are off: drop the export at `<db dir>/cookies.txt` (mode 600) and reload; everything else works without it |
+| *Cookies expired or rejected* | YouTube rotated the session: export again from a private window. Cached rows stay on screen |
+| *YouTube is rate-limiting this account* | bot check → no logged-in request for 24 h, cached rows only; *Try again* in Settings lifts it early |
+| Recommendations or history look stale | expected: account screens fetch only when you press Refresh |
 
 ## Repository info (GitHub About box)
 
@@ -172,7 +228,8 @@ Topics: `youtube` `self-hosted` `lan` `pwa` `preact` `go` `sqlite` `yt-dlp` `spo
 ## Status & roadmap
 
 Done: the whole build order — search, watch, SponsorBlock, history/resume, HLS streaming,
-subscriptions/feed/Watch later, PWA + LAN HTTPS.
+subscriptions/feed/Watch later, PWA + LAN HTTPS, and the optional YouTube account (recommendations,
+real watch history, Liked videos, subscription import).
 Deliberately deferred: custom named playlists (API supports them, UI shows Watch later only).
 Not planned: uploads, comments/likes on YouTube, Google sign-in, live chat, DRM content,
 downloads for offline (v2 idea), profiles (v2 idea).

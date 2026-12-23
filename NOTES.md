@@ -35,9 +35,11 @@
 
 ## Known problems / risks
 
-- **YouTube bot-check**: cookieless yt-dlp can start returning "Sign in to confirm you're not a
-  bot". Not seen yet on this residential IP. Fixes if it appears: different `player_client`s, or
-  import cookies from a logged-in browser (out of design scope — decide then).
+- **YouTube bot-check** (playback): cookieless yt-dlp can start returning "Sign in to confirm
+  you're not a bot". Not seen yet on this residential IP. The account feature does not change this
+  risk — extraction and search stay cookieless by decision. Fixes if it appears: different
+  `player_client`s; feeding the same `cookies.txt` to yt-dlp is the last resort, it widens what
+  YouTube sees from one account.
 - A few videos have no H.264 ≤360p + m4a pair at all → 502 with Retry. Fallback chain ends at
   `b` (any combined), which may be webm (Android OK, iPhone not). Step 4's HD path improves this.
 - First-play latency (download+merge) vs the doc's instant streaming: accepted trade-off for
@@ -169,3 +171,55 @@
   iPhone A2HS install requires the HTTPS origin; Android works on http too but use https for consistency.
 - On the Mac later: caddy mac binary + the same Caddyfile (change the IP), or `caddy run` with
   `tls internal`; the per-machine CA means each phone trusts one root per server.
+
+## YouTube account (2026-12-23)
+
+- **InnerTube, not yt-dlp, for the account pages.** Measured before writing code: cookieless
+  `yt-dlp -J ":ytrec"` → `entries: []`; `:ythis` / `:ytfav` / `:ytsubs` → "Login details are
+  needed". These four screens cannot exist without cookies. Raw `POST /youtubei/v1/browse` with
+  cookies alone → a 37 KB signed-out shell carrying a `signInEndpoint`; adding
+  `Authorization: SAPISIDHASH <ts>_<sha1hex("<ts> <SAPISID> https://www.youtube.com")>` plus the
+  same-domain headers (`Origin`, `Referer`, `X-Same-Domain: 1`, `X-Goog-AuthUser: 0`) → 200 with real
+  data (`server/youtube.go:sidAuthorization`). `clientName: ANDROID` + cookies answers 401 for
+  `FEhistory`, so WEB it is. Captures of every response in `server/testdata/live/` — a gitignored
+  directory: they exist on the dev box, and the shape test that reads them skips when they are absent.
+- **`signInEndpoint` is the only "cookies are dead" signal** — YouTube answers HTTP 200. Surfaced as
+  `cookies_rejected`; the cached rows keep showing.
+- **Cookies go to the four account screens only** (recommendations, YouTube history, Liked, the
+  subscription list). Search, extraction, HLS and SponsorBlock never send them: age-restricted
+  content stays unavailable and what YouTube sees from LanTube stays a handful of reads. The cookie
+  path is derived from the `-db` directory (`cookies.txt` beside the DB) and is gitignored; its
+  contents never reach logs, DB rows or API responses (the path itself is in `/api/account`, which is
+  what Settings shows). Mode 0600 is asked for and detected, never forced — a world-readable file
+  still loads, and Settings warns `chmod 600` (`cookies.go:WorldReadable` → `insecurePermissions`).
+- **Fetch only on demand.** Every logged-in request in the shipped UI comes from something the user
+  pressed — the Refresh chips (`?fresh=1`), *Import*, *Sync liked*, *Try again*; plain GETs are
+  cache reads. `cached(kind, ttl)` (Home 10 min, YouTube history and Liked 30 min) is the throttle
+  an automatic refresh would use; no HTTP route asks for a stale check yet, so each press is one
+  real request. A package mutex lets one InnerTube call run at a time (separate from the yt-dlp
+  mutex, so a slow page never blocks playback); `GET /api/account` never touches the network. One
+  page walk is capped at 40 levels, 45 s total.
+- **`blocked` is a 24 h hard stop**: no logged-in request at all, cached rows plus a state line,
+  `POST /api/account/try` lifts it early. Decided in one place (`walk.go:accountStateOf`): HTTP
+  401/403/429 is blocked outright; otherwise the body markers `unusual traffic`, `exceededquota`,
+  `captcha`, `consent` (lower-cased match). None of those markers appeared in the eight real
+  captures — they are a cheap guard for interstitials YouTube is known to serve, not something
+  observed here. Parsed cards outrank the scan — the caller hands its own parsed count into the
+  decision (`responseState`), because those words turn up in ordinary video and channel titles.
+- **Zero items + no `signInEndpoint` + no error → `unavailable`**, never an empty list, so a
+  transient YouTube page cannot wipe the cached rows the user is looking at.
+- **Watch sessions, not heartbeats.** `watch_events` coalesces reports closer than 600 s into one
+  session, drops anything under 5 s, and History reads `ORDER BY started_at` — the start decides the
+  day, so a tab left playing across midnight stays in yesterday's group instead of splitting in two.
+- **Subscription import writes subscription rows only** (≤200 added, paged reads, no RSS fan-out):
+  the feed still refreshes ≤6 stale channels per press, so importing 200 channels fills the feed in
+  over several presses instead of firing 200 fetches at once.
+- **`DELETE /api/history` clears LanTube's rows only.** `yt_items(kind=yt_history)` — the copy of
+  YouTube's own history — survives on purpose; the button says "Clear LanTube history".
+- Recommendations drop cards with no duration, anything already in the subscription feed, and
+  videos watched to the end — either a `watch_events` session marked completed or a LanTube resume
+  row at ≥95 % of the duration (`store.go:finishedVideoIDs`) — then cap at 30 rows, so Home and
+  Library don't repeat the same cards.
+- **Worktree gotcha**: copying `web/node_modules` into a git worktree can arrive as
+  `web/node_modules/node_modules/…`; Vite then bundles two preact copies and the app dies at load
+  with `Cannot read properties of undefined (reading '__H')`. Delete the nested tree.
