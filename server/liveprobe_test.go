@@ -29,7 +29,7 @@ func TestLiveBrowseProbe(t *testing.T) {
 
 	for _, id := range []string{"FEwhat_to_watch", "FEhistory", "FEsubscriptions", "VLLL"} {
 		start := time.Now()
-		raw, status, err := ytBrowse(context.Background(), jar, id, "")
+		raw, status, err := ytBrowse(context.Background(), jar, id, "", "")
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Errorf("%s: %v", id, err)

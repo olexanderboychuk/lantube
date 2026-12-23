@@ -57,7 +57,7 @@ type capturedRequest struct {
 
 // captureBrowse points innertubeURL at a server that records the request and
 // answers body, and restores the real URL afterwards.
-func captureBrowse(t *testing.T, jar *cookieJar, browseID, params string, status int, body string) (*capturedRequest, []byte, int, error) {
+func captureBrowse(t *testing.T, jar *cookieJar, browseID, params, continuation string, status int, body string) (*capturedRequest, []byte, int, error) {
 	t.Helper()
 	var got *capturedRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,13 +77,13 @@ func captureBrowse(t *testing.T, jar *cookieJar, browseID, params string, status
 	innertubeURL = srv.URL
 	defer func() { innertubeURL = prev }()
 
-	raw, code, err := ytBrowse(context.Background(), jar, browseID, params)
+	raw, code, err := ytBrowse(context.Background(), jar, browseID, params, continuation)
 	return got, raw, code, err
 }
 
 func TestYtBrowseRequest(t *testing.T) {
 	jar := testJar(t)
-	req, raw, code, err := captureBrowse(t, jar, "FE subscriptions", "tvm", 200, `{"ok":1}`)
+	req, raw, code, err := captureBrowse(t, jar, "FE subscriptions", "tvm", "", 200, `{"ok":1}`)
 	if err != nil {
 		t.Fatalf("ytBrowse: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestYtBrowseRequest(t *testing.T) {
 func TestYtBrowseNoAuthWithoutSID(t *testing.T) {
 	jar := testJar(t)
 	jar.Auth.SID = ""
-	req, _, _, err := captureBrowse(t, jar, "FE history", "", 200, "{}")
+	req, _, _, err := captureBrowse(t, jar, "FE history", "", "", 200, "{}")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestYtBrowseNoAuthWithoutSID(t *testing.T) {
 
 func TestYtBrowseStatusPassthrough(t *testing.T) {
 	for _, status := range []int{403, 429, 404} {
-		_, raw, code, err := captureBrowse(t, testJar(t), "FE history", "", status, "blocked")
+		_, raw, code, err := captureBrowse(t, testJar(t), "FE history", "", "", status, "blocked")
 		if code != status || err != nil {
 			t.Errorf("status %d: got (%d, %v), want passthrough with no error", status, code, err)
 		}
@@ -201,6 +201,20 @@ func TestYtBrowseStatusPassthrough(t *testing.T) {
 	}
 }
 
+func TestYtBrowseContinuation(t *testing.T) {
+	jar := testJar(t)
+	req, _, _, err := captureBrowse(t, jar, "FE history", "", "NEXT", 200, "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(req.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["continuation"] != "NEXT" {
+		t.Fatalf("continuation = %#v", body["continuation"])
+	}
+}
 func TestYtBrowseEmptyParamsOmitted(t *testing.T) {
 	jar := testJar(t)
 	prev := innertubeURL
@@ -216,7 +230,7 @@ func TestYtBrowseEmptyParamsOmitted(t *testing.T) {
 	innertubeURL = srv.URL
 	defer func() { innertubeURL = prev }()
 
-	if _, _, err := ytBrowse(context.Background(), jar, "FE history", ""); err != nil {
+	if _, _, err := ytBrowse(context.Background(), jar, "FE history", "", ""); err != nil {
 		t.Fatal(err)
 	}
 }

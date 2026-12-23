@@ -56,7 +56,7 @@ func cookieValue(jar *cookieJar, name string) string {
 // ytBrowse POSTs one InnerTube browse request and returns the raw body, the HTTP
 // status and a transport error only. A 403/429 is a status, not an error: Task 4
 // decides whether it means "blocked".
-func ytBrowse(ctx context.Context, jar *cookieJar, browseID, params string) ([]byte, int, error) {
+func ytBrowse(ctx context.Context, jar *cookieJar, browseID, params, continuation string) ([]byte, int, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, ytTimeout)
@@ -73,6 +73,9 @@ func ytBrowse(ctx context.Context, jar *cookieJar, browseID, params string) ([]b
 	payload := map[string]any{"context": map[string]any{"client": client}, "browseId": browseID}
 	if params != "" {
 		payload["params"] = params
+	}
+	if continuation != "" {
+		payload["continuation"] = continuation
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
