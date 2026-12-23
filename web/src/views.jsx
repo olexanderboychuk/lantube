@@ -200,6 +200,7 @@ export function History() {
   // The account's own history is the one section that may cost a page fetch, so it loads on its
   // own: the day groups are on screen straight away and this fills in behind them.
   const [yt, setYt] = useState(null)
+  const [ytBusy, setYtBusy] = useState(false)
   const [err, setErr] = useState('')
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -209,8 +210,15 @@ export function History() {
     try { setData(await getJSON('/api/history')) } catch (e) { setErr(e.message) }
   }
   const loadYT = async () => {
-    // No fresh=1: the server keeps this kind for ytLibraryTTL and only one fetch per kind runs.
     try { setYt((await getJSON('/api/youtube/history')).videos) } catch { setYt([]) }
+  }
+  // Account screens fetch only when asked for it, so this section carries its own Refresh, the way
+  // Recommended and the Library feed do.
+  const refreshYT = async () => {
+    if (ytBusy) return
+    setYtBusy(true)
+    try { setYt((await getJSON('/api/youtube/history?fresh=1')).videos) } catch (e) { setErr(e.message) }
+    setYtBusy(false)
   }
   useEffect(() => { load(); loadYT() }, [])
   const remove = async (videoId) => {
@@ -259,7 +267,12 @@ export function History() {
           {data.groups.length === 0 && yt !== null && yt.length === 0 &&
             <p class="empty">Nothing watched yet on this device.</p>}
 
-          <h2>From YouTube</h2>
+          <div class="sect-head">
+            <h2>From YouTube</h2>
+            <button class="chip row" onClick={refreshYT} disabled={ytBusy}>
+              <Icon name="refresh" spin={ytBusy} />{ytBusy ? 'Refreshing' : 'Refresh'}
+            </button>
+          </div>
           {yt === null ? <SkeletonList rows={3} /> : yt.length ? yt.map(v => v.group ? (
             <div class="hrow" key={v.id}>
               <VideoCard v={v} />
