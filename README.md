@@ -95,11 +95,11 @@ Plain HTTP works for everything except the iPhone "Add to Home Screen" install, 
 secure origin. Caddy provides LAN HTTPS with its own certificate authority:
 
 ```sh
-LAN_IP=<LAN-ip> ./tools/caddy run --config deploy/Caddyfile   # https://<LAN-ip>:8443 -> 127.0.0.1:8060
+./tools/caddy run --config deploy/Caddyfile     # https://<LAN-ip>:8443  ->  127.0.0.1:8060
 ```
 
-`deploy/Caddyfile` serves `localhost`, `127.0.0.1` and the address in `$LAN_IP`; set that variable
-(or edit the file's default) if you prefer, then restart Caddy.
+`deploy/Caddyfile` lists the exact hostnames it serves (`localhost`, `127.0.0.1`, the LAN IP)
+— replace the checked-in `192.0.2.10` with this machine's address, then restart Caddy.
 
 **1. Trust the CA (once per phone).** Download `http://<LAN-ip>:8060/caddy-root.crt`, then:
 

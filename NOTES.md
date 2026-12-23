@@ -161,7 +161,7 @@
 - Icons: generated once with a pure-Python PNG writer (no image dependency added); apple-touch
   variant is corner-less/opaque because iOS composites transparent apple-touch icons on black.
 - Caddy 2.11.9 official binary in `tools/` (gitignored), config in `deploy/Caddyfile`:
-  `tls internal`, explicit `https://localhost|127.0.0.1|{$LAN_IP}:8443`.
+  `tls internal`, explicit `https://localhost|127.0.0.1|<LAN-ip>:8443`.
   Gotcha: `auto_https off` also disables certificate management (handshake "internal error");
   the correct setting is `auto_https disable_redirects` — no :80 bind (unprivileged), certs
   managed for the named hosts. Caddy's local CA issues IP-SAN certs (verified: curl
