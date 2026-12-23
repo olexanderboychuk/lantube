@@ -24,12 +24,16 @@ const ytUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit
 // innertubeURL is swapped by tests, like searchFn and feedFetch.
 var innertubeURL = "https://www.youtube.com/youtubei/v1/browse"
 
-var ytClient = &http.Client{Timeout: 20 * time.Second}
+// Measured: FEwhat_to_watch and FEhistory do not answer inside 15 s on the real
+// account, so the fetch budget is 45 s and every account fetch runs off the UI.
+const ytTimeout = 45 * time.Second
 
-// A browse page that answers as signed in is ~500 KB. The cap is a guard against
-// a hostile or broken response, not against YouTube: read everything below it,
-// return nothing above it, so a blocked account cannot exhaust server RAM.
-const maxYTBodyBytes = 8 << 20
+var ytClient = &http.Client{Timeout: 60 * time.Second}
+
+// Measured on the real account (2026-12-22): a liked-videos page is 5.7 MB and a
+// subscriptions page is over 8 MB, so the cap has to clear real pages while still
+// bounding what one fetch can cost.
+const maxYTBodyBytes = 32 << 20
 
 const ytOrigin = "https://www.youtube.com"
 
@@ -55,7 +59,7 @@ func cookieValue(jar *cookieJar, name string) string {
 func ytBrowse(ctx context.Context, jar *cookieJar, browseID, params string) ([]byte, int, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, ytTimeout)
 		defer cancel()
 	}
 
