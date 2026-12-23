@@ -33,14 +33,21 @@ func main() {
 	}
 	defer store.Close()
 
-	mux := newMux(store)
+	acct := newAccountManager(store, filepath.Join(filepath.Dir(*dbPath), "cookies.txt"))
+	mux := newMuxWith(store, acct)
 	mux.Handle("GET /", staticHandler(os.DirFS(*webDir)))
 
-	log.Printf("LanTube listening on %s (videos: %s, cache: %d MB, web: %s)", *addr, videosDir, *cacheMB, *webDir)
+	log.Printf("LanTube listening on %s (videos: %s, cache: %d MB, web: %s, cookies: %s)", *addr, videosDir, *cacheMB, *webDir, acct.cookiesPath)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
+// newMux keeps the tests and any cookie-less run working: an account manager with no export just
+// reports state "no_cookies".
 func newMux(store *Store) *http.ServeMux {
+	return newMuxWith(store, newAccountManager(store, "cookies.txt"))
+}
+
+func newMuxWith(store *Store, a *accountManager) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/videos/{id}", handleVideo(store))
 	mux.HandleFunc("GET /api/videos/{id}/segments", handleSegments(store))
@@ -61,6 +68,12 @@ func newMux(store *Store) *http.ServeMux {
 	mux.HandleFunc("GET /api/playlists", handlePlaylists(store))
 	mux.HandleFunc("POST /api/playlists", handlePlaylists(store))
 	mux.HandleFunc("DELETE /api/playlists/{pid}/{videoID}", handlePlaylists(store))
+	mux.HandleFunc("GET /api/account", handleAccount(a))
+	mux.HandleFunc("GET /api/recommended", handleRecommended(store, a))
+	mux.HandleFunc("GET /api/youtube/history", handleYTHistory(store, a))
+	mux.HandleFunc("POST /api/account/import", handleAccountImport(a))
+	mux.HandleFunc("POST /api/account/try", handleAccountReset(a))
+	mux.HandleFunc("POST /api/account/liked", handleAccountLiked(a))
 	return mux
 }
 
