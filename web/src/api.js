@@ -84,3 +84,5 @@ export function savedQuality() {
   return QUALITIES.includes(q) ? q : 360
 }
 export function setSavedQuality(q) { localStorage.setItem('quality', String(q)) }
+export function savedAudioLang() { return localStorage.getItem('audio-lang') || '' }
+export function setSavedAudioLang(l) { localStorage.setItem('audio-lang', l) }

@@ -4,6 +4,7 @@ import {
   getJSON, sendJSON, fmtDur, fmtViews, fmtAgo, saveProgress, savedTheme, setSavedTheme,
   SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
   QUALITIES, savedQuality, setSavedQuality,
+  savedAudioLang, setSavedAudioLang,
 } from './api.js'
 
 const IS_IPHONE = /iPhone|iPod|iPad/i.test(navigator.userAgent)
@@ -21,17 +22,27 @@ const pipSupported = (v) => {
   return document.pictureInPictureEnabled === true
 }
 
+// The language we owe audio to: explicit choice, else the device language.
+const wantAudioLang = () =>
+  savedAudioLang() || (navigator.language || 'en').slice(0, 2).toLowerCase()
+const langMatches = (lang, want) =>
+  !!lang && (lang === want || lang.startsWith(want + '-') || want.startsWith(lang))
+
 // Audio-only HLS playlist (same-origin proxy URL) from the rewritten master;
 // WebKit only keeps video-less media playing once the screen locks.
 async function fetchAudioURI(id) {
   const r = await fetch(`/api/hls/${id}?quality=1080`)
   if (!r.ok) throw new Error('audio-only stream unavailable')
   const lines = (await r.text()).split('\n')
-  const groups = new Map() // GROUP-ID -> audio-only playlist URI
+  const groups = new Map() // GROUP-ID -> [{lang, uri}] renditions
   for (const l of lines) {
     if (!l.startsWith('#EXT-X-MEDIA') || !l.includes('TYPE=AUDIO')) continue
     const g = l.match(/GROUP-ID="([^"]*)"/), u = l.match(/URI="([^"]+)"/)
-    if (g && u) groups.set(g[1], u[1])
+    if (g && u) {
+      const lang = (l.match(/LANGUAGE="([^"]*)"/) || [])[1] || ''
+      if (!groups.has(g[1])) groups.set(g[1], [])
+      groups.get(g[1]).push({ lang, uri: u[1] })
+    }
   }
   // Follow the best H.264 variant's audio group (AAC-LC, not the HE-AAC economy
   // ladder YouTube pairs with the low-bitrate variants); fall back to any.
@@ -40,9 +51,11 @@ async function fetchAudioURI(id) {
     if (!l.startsWith('#EXT-X-STREAM-INF') || !l.includes('avc1')) continue
     const g = (l.match(/AUDIO="([^"]*)"/) || [])[1]
     const bw = +(l.match(/BANDWIDTH=(\d+)/) || [0, 0])[1]
-    if (g && groups.has(g) && bw > bestBW) { bestBW = bw; best = groups.get(g) }
+    if (g && groups.has(g) && bw > bestBW) { bestBW = bw; best = g }
   }
-  const uri = best || groups.values().next().value
+  const rends = groups.get(best) || groups.values().next().value || []
+  const want = wantAudioLang()
+  const uri = (rends.find(r => langMatches(r.lang, want)) || rends[0] || {}).uri
   if (!uri) throw new Error('no audio rendition')
   return uri
 }
@@ -648,6 +661,9 @@ export function Watch({ id }) {
   const handled = useRef(new Set()) // segments already acted on in this mount
   const lastId = useRef('')
   const [busy, setBusy] = useState(false)
+  const [embed, setEmbed] = useState(false)
+  const [alang, setAlang] = useState(savedAudioLang())
+  const [alangs, setAlangs] = useState([]) // hls.js audio renditions, deduped by language
   const [audioMode, setAudioMode] = useState(false)
   const [pipOn, setPipOn] = useState(false)
   const [pipOk, setPipOk] = useState(false)
@@ -672,6 +688,8 @@ export function Watch({ id }) {
       resumed.current = false
       handled.current = new Set()
       setAudioMode(false)
+      setEmbed(false)
+      setAlangs([])
       audioURL.current = ''
       msPos.current = -9
       const a = audioRef.current
@@ -755,6 +773,22 @@ export function Watch({ id }) {
         })
         hls.on(Hls.Events.ERROR, (_, d) => {
           if (d.fatal) { hls.destroy(); hlsRef.current = null; hlsEl.current = null; hlsId.current = ''; setHlsFailed(true) }
+        })
+        // YouTube's master carries no DEFAULT=YES audio rendition: hls.js would
+        // start every dubbed video on whatever line comes first (measured: Arabic).
+        // Fires again after each quality switch — re-pick so the language survives.
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+          const tracks = hls.audioTracks || []
+          const want = wantAudioLang()
+          const byLang = new Map()
+          for (const t of tracks) {
+            const key = t.lang || t.name
+            const prev = byLang.get(key)
+            if (!prev || t.bitrate > prev.bitrate) byLang.set(key, t)
+          }
+          const wanted = [...byLang.values()].find(t => langMatches(t.lang, want))
+          if (wanted) hls.audioTrack = wanted.id
+          setAlangs(byLang.size > 1 ? [...byLang.values()] : [])
         })
       } else {
         applyLevel(hls, quality)
@@ -1073,6 +1107,7 @@ export function Watch({ id }) {
       ) : null)}
     </div>
   )
+  const curAlang = alang || wantAudioLang()
 
   if (err) {
     return (
@@ -1080,6 +1115,21 @@ export function Watch({ id }) {
         <h2>Could not open video</h2>
         {qrow}
         <ErrorBox msg={err} onRetry={load} />
+        {embed ? (
+          <>
+            <div class="embed">
+              <iframe src={`https://www.youtube.com/embed/${id}?autoplay=1&rel=0&playsinline=1`}
+                title="YouTube player"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen />
+            </div>
+            <p class="meta-line">Plays from youtube.com directly: no cache, no SponsorBlock, no resume;
+              YouTube may show ads, and some videos refuse embedding.</p>
+          </>
+        ) : (
+          <div class="qrow">
+            <button class="qbtn" onClick={() => setEmbed(true)}>Try YouTube's own player</button>
+          </div>
+        )}
       </>
     )
   }
@@ -1119,6 +1169,20 @@ export function Watch({ id }) {
         )}
       </div>
       {qrow}
+      {!hlsFailed && alangs.length > 1 && (
+        <div class="qrow" role="group" aria-label="Audio language">
+          {alangs.map(t => (
+            <button key={t.lang || t.name} class={t.lang === curAlang ? 'qbtn active' : 'qbtn'}
+              aria-pressed={t.lang === curAlang}
+              onClick={() => {
+                if (hlsRef.current) hlsRef.current.audioTrack = t.id
+                setSavedAudioLang(t.lang); setAlang(t.lang)
+              }}>
+              {t.name.replace(/ - dubbed$/, '')}
+            </button>
+          ))}
+        </div>
+      )}
       {(IS_IPHONE && video.hls && !hlsFailed) || pipOk ? (
         <div class="qrow" role="group" aria-label="Background playback">
           {IS_IPHONE && video.hls && !hlsFailed && (

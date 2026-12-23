@@ -240,6 +240,36 @@
   parses to zero cards still gets the whole-body bot-marker scan, so an all-Shorts Home page with a
   title containing "captcha" would still trip the 24 h stop — bounded by *Try again*.
 
+## Player: audio tracks + embed fallback (2026-12-23)
+
+- Measured on a dubbed video (hUYP14z7zOQ): ONE HLS master carries all 21 dubbed
+  audio renditions (`EXT-X-MEDIA TYPE=AUDIO`, NAME + LANGUAGE, ~2 bitrate ladders
+  each), and `hls.go` already proxies them — `rewriteManifest` rewrites `#`-line
+  `URI="..."` regardless of tag, and audio child playlists pass the `/api/gp/`
+  path check (live-verified: 42 renditions proxied, 268 segment URIs rewritten).
+  Zero server change; only client-side selection was missing.
+- The master lists NO `DEFAULT=YES` audio rendition — hls.js starts every dubbed
+  video on whatever line comes first (measured: Arabic). Fixed client-side: after
+  `AUDIO_TRACKS_UPDATED` pick saved/device language (re-fires on quality switch,
+  so the language survives). Gotcha: hls.js event constants are SCREAMING
+  (`Hls.Events.AUDIO_TRACKS_UPDATED`); `hls.on(undefined, …)` silently no-ops.
+- Language chips appear when hls.js reports >1 language (deduped by language,
+  highest-bitrate rendition kept); the choice persists in localStorage
+  `audio-lang`, applied to every video and to iPhone audio-only mode. iOS native
+  HLS gets no chips — AVPlayer's own control menu carries the languages
+  [INFERENCE: not measured here]. Whole-file mode needed nothing: yt-dlp's
+  `ba[ext=m4a]` already picks the "English original (default)" track (measured).
+- Official embedded player: an error-state escape hatch ("Try YouTube's own
+  player"), NOT the primary player. An iframe streams from youtube.com to the
+  phone directly — bypassing the proxy, disk cache, SponsorBlock and resume, with
+  ads and a hard failure on embed-disabled videos (error 150); its value is
+  rescuing the two failures LanTube cannot fix (bot-check, no H.264 ladder).
+- Decision: no full custom controls overlay. Every source plays in native
+  `<video>` (Range mp4 + HLS), iOS fullscreen/PiP need the native layer, and the
+  app already owns the parts that matter (quality chips, seek bar with segment
+  ticks, audio language, background audio). A custom transport layer is days for
+  cross-browser look only.
+
 ## Home and Library shaped like the official app (2026-12-23)
 
 - **Sideways shelves carry the rows with more content than fits** (`Shelf` in `views.jsx`, `.shelf`
