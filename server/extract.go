@@ -37,24 +37,60 @@ type ytFormat struct {
 	HTTPHeaders map[string]string `json:"http_headers"`
 }
 
+type ytChapter struct {
+	StartTime float64 `json:"start_time"`
+	EndTime   float64 `json:"end_time"`
+	Title     string  `json:"title"`
+}
+
+type ytChapters []ytChapter
+
+// UnmarshalJSON keeps a bad chapter list from invalidating the rest of a cached video row.
+func (c *ytChapters) UnmarshalJSON(data []byte) error {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		*c = nil
+		return nil
+	}
+	out := make(ytChapters, 0, len(entries))
+	for _, entry := range entries {
+		var raw struct {
+			StartTime *float64 `json:"start_time"`
+			EndTime   *float64 `json:"end_time"`
+			Title     string   `json:"title"`
+		}
+		if err := json.Unmarshal(entry, &raw); err != nil || raw.StartTime == nil || raw.EndTime == nil || *raw.StartTime < 0 || *raw.EndTime < *raw.StartTime {
+			continue
+		}
+		out = append(out, ytChapter{StartTime: *raw.StartTime, EndTime: *raw.EndTime, Title: raw.Title})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StartTime < out[j].StartTime })
+	*c = out
+	return nil
+}
+
 // ytInfo mirrors the fields we use from yt-dlp's info JSON.
 type ytInfo struct {
-	ID               string     `json:"id"`
-	Title            string     `json:"title"`
-	Channel          string     `json:"channel"`
-	ChannelID        string     `json:"channel_id"`
-	Thumbnail        string     `json:"thumbnail"`
-	ViewCount        int64      `json:"view_count"`
-	UploadDate       string     `json:"upload_date"`
-	Duration         float64    `json:"duration"`
-	FormatID         string     `json:"format_id"`
-	Ext              string     `json:"ext"`
-	Width            int        `json:"width"`
-	Height           int        `json:"height"`
-	Vcodec           string     `json:"vcodec"`
-	Acodec           string     `json:"acodec"`
-	RequestedFormats []ytFormat `json:"requested_formats"`
-	Formats          []ytFormat `json:"formats"` // the full ladder, for availableQualities
+	ID                string          `json:"id"`
+	Title             string          `json:"title"`
+	Channel           string          `json:"channel"`
+	ChannelID         string          `json:"channel_id"`
+	Thumbnail         string          `json:"thumbnail"`
+	ViewCount         int64           `json:"view_count"`
+	UploadDate        string          `json:"upload_date"`
+	Duration          float64         `json:"duration"`
+	Description       string          `json:"description"`
+	Chapters          ytChapters      `json:"chapters"`
+	Subtitles         ytCaptionTracks `json:"subtitles,omitempty"`
+	AutomaticCaptions ytCaptionTracks `json:"automatic_captions,omitempty"`
+	FormatID          string          `json:"format_id"`
+	Ext               string          `json:"ext"`
+	Width             int             `json:"width"`
+	Height            int             `json:"height"`
+	Vcodec            string          `json:"vcodec"`
+	Acodec            string          `json:"acodec"`
+	RequestedFormats  []ytFormat      `json:"requested_formats"`
+	Formats           []ytFormat      `json:"formats"` // the full ladder, for availableQualities
 }
 
 // formatExpr picks the yt-dlp selector for a quality tier. 720 stays H.264 (plays

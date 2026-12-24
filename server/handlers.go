@@ -35,19 +35,21 @@ type streamResp struct {
 }
 
 type videoResp struct {
-	ID         string     `json:"id"`
-	Title      string     `json:"title"`
-	Channel    string     `json:"channel"`
-	Thumbnail  string     `json:"thumbnail"`
-	UploadDate string     `json:"uploadDate"`
-	Duration   float64    `json:"duration"`
-	ViewCount  int64      `json:"viewCount"`
-	Resume     float64    `json:"resume"`
-	Stream     streamResp `json:"stream"`
-	Qualities  []int      `json:"qualities"`
-	HLS        string     `json:"hls,omitempty"`
-	ChannelID  string     `json:"channelId,omitempty"`
-	Subscribed bool       `json:"subscribed,omitempty"`
+	ID          string     `json:"id"`
+	Title       string     `json:"title"`
+	Channel     string     `json:"channel"`
+	Thumbnail   string     `json:"thumbnail"`
+	UploadDate  string     `json:"uploadDate"`
+	Duration    float64    `json:"duration"`
+	Description string     `json:"description,omitempty"`
+	Chapters    ytChapters `json:"chapters,omitempty"`
+	ViewCount   int64      `json:"viewCount"`
+	Resume      float64    `json:"resume"`
+	Stream      streamResp `json:"stream"`
+	Qualities   []int      `json:"qualities"`
+	HLS         string     `json:"hls,omitempty"`
+	ChannelID   string     `json:"channelId,omitempty"`
+	Subscribed  bool       `json:"subscribed,omitempty"`
 }
 
 func handleVideo(store *Store) http.HandlerFunc {
@@ -88,7 +90,7 @@ func handleVideo(store *Store) http.HandlerFunc {
 		resume, _ := store.historyPos(id)
 		resp := videoResp{
 			ID: id, Title: info.Title, Channel: info.Channel, Thumbnail: info.Thumbnail,
-			UploadDate: info.UploadDate, Duration: info.Duration, ViewCount: info.ViewCount, Resume: resume,
+			UploadDate: info.UploadDate, Duration: info.Duration, Description: info.Description, Chapters: info.Chapters, ViewCount: info.ViewCount, Resume: resume,
 			Stream:    streamResp{Ext: f.Ext, Height: f.Height, Width: f.Width, Vcodec: f.Vcodec, Acodec: f.Acodec, Size: size},
 			Qualities: availableQualities(info),
 		}

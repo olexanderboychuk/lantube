@@ -331,3 +331,21 @@
   resume shelf and the recommendation filter agree on what "watched" means; the 3-hour sleep video
   stored at exactly 100 % was the visible symptom. `GET /api/recent` and `Store.recentVideos` went
   with it — no screen had called them since Home started reading `/api/history`.
+
+## Parity phases 1–4 review limits (2026-12-24)
+
+- Library import is intentionally additive and atomic. An existing playlist or subscription conflict
+  returns HTTP 409 and rolls back the whole payload; there is no merge/overwrite mode. Library export
+  fails with HTTP 500 instead of writing a partial backup when a playlist or subscription read fails.
+- Queue/playlist advancement is linear, not wraparound: playing the last entry stops. Play-all and
+  shuffle replace the current queue, and shuffle keeps the selected starting item first. Reorder
+  controls are capped to adjacent ±1 moves; the transactional API still requires the complete
+  current membership and rejects invalid reorder requests.
+- Caption discovery exposes at most one track per language, preferring SRT over direct VTT because
+  some yt-dlp VTT URLs are HLS manifests; manual tracks win equal-format ties. Manual and automatic
+  variants for the same language are not both selectable. Caption delivery accepts validated YouTube
+  timedtext SRT/VTT responses, converts SRT to WebVTT, and reports expired/upstream failures as
+  unavailable without blocking playback.
+- This pass verified desktop Chromium and deterministic tests, not a real iPhone/iPad or Android
+  device. Native HLS, caption attachment/selection, fullscreen/PiP and touch behavior on those
+  devices remain unverified; do not claim mobile compatibility from the desktop checks.

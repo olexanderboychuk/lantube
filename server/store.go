@@ -441,22 +441,36 @@ func (s *Store) isSubscribed(id string) bool {
 }
 
 func (s *Store) listSubs() []subEntry {
+	out, _ := s.listSubsStrict()
+	return out
+}
+
+// listSubsStrict retains the best-effort rows for existing callers while also
+// reporting read failures so library export cannot silently omit subscriptions.
+func (s *Store) listSubsStrict() ([]subEntry, error) {
 	rows, err := s.db.Query(`SELECT s.channel_id, COALESCE(c.title,''), COALESCE(c.refreshed_at,0),
 		(SELECT COUNT(*) FROM channel_videos v WHERE v.channel_id=s.channel_id)
 		FROM subscriptions s LEFT JOIN channels c ON c.channel_id=s.channel_id ORDER BY s.added_at`)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	var out []subEntry
+	var firstErr error
 	for rows.Next() {
 		var e subEntry
-		if rows.Scan(&e.ChannelID, &e.Title, &e.RefreshedAt, &e.Videos) != nil {
+		if err := rows.Scan(&e.ChannelID, &e.Title, &e.RefreshedAt, &e.Videos); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		out = append(out, e)
 	}
-	return out
+	if err := rows.Err(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return out, firstErr
 }
 
 // staleSubs lists subscribed channels whose RSS cache is older than maxAge.
@@ -600,15 +614,26 @@ func (s *Store) ensureSyncedPlaylist(name string, at time.Time) (int64, error) {
 }
 
 func (s *Store) listPlaylists() []playlistEntry {
+	out, _ := s.listPlaylistsStrict()
+	return out
+}
+
+// listPlaylistsStrict preserves the existing best-effort list behavior for UI
+// callers, while export uses the error to avoid writing an incomplete backup.
+func (s *Store) listPlaylistsStrict() ([]playlistEntry, error) {
 	rows, err := s.db.Query(`SELECT id, name, synced FROM playlists ORDER BY created_at`)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	var out []playlistEntry
+	var firstErr error
 	for rows.Next() {
 		var p playlistEntry
-		if rows.Scan(&p.ID, &p.Name, &p.Synced) != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Synced); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		out = append(out, p)
@@ -618,18 +643,30 @@ func (s *Store) listPlaylists() []playlistEntry {
 		irows, err := s.db.Query(`SELECT video_id, title, thumbnail, channel, duration, position FROM playlist_items
 			WHERE playlist_id=? ORDER BY position`, out[i].ID)
 		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		for irows.Next() {
 			var it playlistItem
-			if irows.Scan(&it.ID, &it.Title, &it.Thumbnail, &it.Channel, &it.Duration, &it.Position) != nil {
+			if err := irows.Scan(&it.ID, &it.Title, &it.Thumbnail, &it.Channel, &it.Duration, &it.Position); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			out[i].Items = append(out[i].Items, it)
 		}
+		if err := irows.Err(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 		irows.Close()
 	}
-	return out
+	if err := rows.Err(); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	return out, firstErr
 }
 
 func (s *Store) addToPlaylist(playlistID int64, it playlistItem, at time.Time) error {

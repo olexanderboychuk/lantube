@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import Hls from 'hls.js'
+import { useQueue, queueWatchHref } from './queue.jsx'
+import { savedPlaylistsByVideo, addSavedPlaylist, removeSavedPlaylist, movePlaylistItem } from './playlist-state.js'
+import { descriptionSegments } from './description-state.js'
 import {
   getJSON, sendJSON, fmtDur, fmtViews, fmtAgo, saveProgress, savedTheme, setSavedTheme,
   SB_CATEGORIES, SB_LABELS, sbSettings, setSBSetting,
   QUALITIES, savedQuality, setSavedQuality,
   savedAudioLang, setSavedAudioLang,
-} from './api.js'
+  savedCaptionLang, setSavedCaptionLang,
+ } from './api.js'
 
 const IS_IPHONE = /iPhone|iPod|iPad/i.test(navigator.userAgent)
 // iOS home-screen web apps have no PiP pathway at all (WebKit bug 303885,
@@ -80,6 +84,7 @@ const ICONS = {
   home: <path d="M3.5 10.5 12 4l8.5 6.5V19a1 1 0 0 1-1 1H14.5v-6h-5v6H4.5a1 1 0 0 1-1-1z" />,
   search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m20 20-4.8-4.8" /></>,
   library: <><path d="M4 6.5h11M4 11.5h11M4 16.5h7" /><path d="M16.5 13.5 21 16.5l-4.5 3z" /></>,
+  queue: <><path d="M4 6.5h11M4 11.5h11M4 16.5h7" /><path d="m16 13.5 5 3-5 3z" /></>,
   x: <path d="m6 6 12 12M18 6 6 18" />,
   audio: <><path d="M20.5 11.5a7.5 7.5 0 0 1-10.9 6.7L4.5 20l1.9-5A7.5 7.5 0 1 1 20.5 11.5z" /><path d="M9.2 10.2v2.6M12 8.6v5.8M14.8 10.2v2.6" /></>,
   pause: <path d="M9.5 6.5v11M14.5 6.5v11" stroke-width="2" />,
@@ -125,25 +130,96 @@ export function SkeletonList({ rows = 4 }) {
   )
 }
 
-export function VideoCard({ v, resume = 0 }) {
+function requestPlay(entry) {
+  dispatchEvent(new CustomEvent('lantube-play-request', {
+    detail: { id: entry.video.id, entryKey: entry.id },
+  }))
+  location.hash = queueWatchHref(entry, true)
+}
+
+function QueueActions({ video, onPlay }) {
+  const queue = useQueue()
+  const play = (e) => {
+    e?.preventDefault()
+     const entry = onPlay ? onPlay(video) : queue.playNow(video)
+     if (entry) requestPlay(entry)
+  }
+  return (
+    <div class="queue-actions">
+      <button class="chip" onClick={play}>Play now</button>
+      <button class="chip" onClick={() => queue.addNext(video)}>Add next</button>
+      <button class="chip" onClick={() => queue.addToQueue(video)}>Add to queue</button>
+    </div>
+  )
+}
+
+export function VideoCard({ v, resume = 0, onPlay }) {
+  const queue = useQueue()
   const stats = resume > 0
     ? `Resume at ${fmtDur(resume)}`
     : [v.viewCount ? fmtViews(v.viewCount) + ' views' : null,
       v.published ? fmtAgo(v.published) : null].filter(Boolean).join(' · ')
   const pct = resume > 0 && v.duration ? Math.min(100, (resume / v.duration) * 100) : 0
+  const play = (e) => {
+    e?.preventDefault()
+    const entry = onPlay ? onPlay(v) : queue.playNow(v)
+    if (entry) location.hash = queueWatchHref(entry)
+  }
   return (
-    <a class="v" href={`#/watch/${v.id}`}>
-      <span class="th">
-        {v.thumbnail && <img src={v.thumbnail} loading="lazy" alt="" />}
-        {v.duration ? <span class="dur">{fmtDur(v.duration)}</span> : null}
-        {pct > 0 ? <span class="prog"><i style={{ width: `${pct.toFixed(1)}%` }} /></span> : null}
-      </span>
-      <span class="meta">
-        <strong>{v.title}</strong>
-        {v.channel ? <small class="chan">{v.channel}</small> : null}
-        {stats ? <small>{stats}</small> : null}
-      </span>
-    </a>
+    <div class="vcard">
+      <a class="v" href={`#/watch/${v.id}`} onClick={play}>
+        <span class="th">
+          {v.thumbnail && <img src={v.thumbnail} loading="lazy" alt="" />}
+          {v.duration ? <span class="dur">{fmtDur(v.duration)}</span> : null}
+          {pct > 0 ? <span class="prog"><i style={{ width: `${pct.toFixed(1)}%` }} /></span> : null}
+        </span>
+        <span class="meta">
+          <strong>{v.title}</strong>
+          {v.channel ? <small class="chan">{v.channel}</small> : null}
+          {stats ? <small>{stats}</small> : null}
+        </span>
+      </a>
+      <QueueActions video={v} onPlay={onPlay} />
+    </div>
+  )
+}
+
+export function QueuePage() {
+  const queue = useQueue()
+  const play = (entry) => {
+    const actual = queue.playEntry(entry)
+    if (actual) location.hash = queueWatchHref(actual)
+  }
+  return (
+    <>
+      <h2>Queue</h2>
+      {queue.entries.length === 0 ? (
+        <p class="empty">Queue is empty. Use Add next or Add to queue on a video.</p>
+      ) : (
+        <div class="queue-list">
+          {queue.entries.map((entry, index) => (
+            <div class="queue-entry" key={entry.id}>
+              <a class="queue-main" href={queueWatchHref(entry)} onClick={e => { e.preventDefault(); play(entry) }}>
+                {entry.video.thumbnail && <img src={entry.video.thumbnail} alt="" loading="lazy" />}
+                <span class="queue-copy">
+                  <strong>{entry.video.title}</strong>
+                  {entry.video.channel && <small>{entry.video.channel}</small>}
+                </span>
+                {entry.id === queue.current && <em>Current</em>}
+              </a>
+              <div class="queue-controls">
+                <button aria-label={`Move ${entry.video.title} up`} disabled={index === 0}
+                  onClick={() => queue.move(entry.id, -1)}>↑</button>
+                <button aria-label={`Move ${entry.video.title} down`} disabled={index === queue.entries.length - 1}
+                  onClick={() => queue.move(entry.id, 1)}>↓</button>
+                <button aria-label={`Remove ${entry.video.title} from queue`}
+                  onClick={() => queue.remove(entry.id)}><Icon name="x" /></button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   )
 }
 
@@ -454,6 +530,10 @@ export function Library() {
   const [acct, setAcct] = useState(null)
   const [err, setErr] = useState('')
   const [input, setInput] = useState('')
+  const [playlistName, setPlaylistName] = useState('')
+  const [playlistBusy, setPlaylistBusy] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const importInput = useRef(null)
   const [busy, setBusy] = useState(false)
   const [acctBusy, setAcctBusy] = useState('')
   const [toast, setToast] = useToast()
@@ -515,6 +595,36 @@ export function Library() {
     setBusy(false)
   }
 
+  const createPlaylist = async (e) => {
+    e.preventDefault()
+    const name = playlistName.trim()
+    if (!name || playlistBusy) return
+    setPlaylistBusy(true)
+    setErr('')
+    try {
+      await sendJSON('/api/playlists', 'POST', { name })
+      setPlaylistName('')
+      await load()
+    } catch (e2) { setErr(e2.message) }
+    setPlaylistBusy(false)
+  }
+
+  const importLibrary = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || importBusy) return
+    setImportBusy(true)
+    setErr('')
+    try {
+      let payload
+      try { payload = JSON.parse(await file.text()) } catch { throw new Error('Invalid library JSON file') }
+      const result = await sendJSON('/api/import', 'POST', payload)
+      await load()
+      setToast({ text: result.watch_later_merged ? 'Library imported; Watch later items merged' : 'Library imported' })
+    } catch (e2) { setErr(e2.message) }
+    setImportBusy(false)
+  }
+
   const recent = hist ? hist.groups.flatMap(g => g.events).slice(0, 10) : []
   return (
     <>
@@ -541,6 +651,21 @@ export function Library() {
           </a>
         ))}
       </Shelf>
+      <div class="playlist-actions">
+        <a class="chip" href="/api/export" download="lantube-library.json">Export library</a>
+        <button class="chip" onClick={() => importInput.current?.click()} disabled={importBusy}>
+          {importBusy ? 'Importing' : 'Import library'}
+        </button>
+        <input ref={importInput} type="file" accept="application/json,.json" hidden
+          aria-label="Library JSON file" onChange={importLibrary} />
+      </div>
+      <form class="addform" onSubmit={createPlaylist}>
+        <input value={playlistName} onInput={e => setPlaylistName(e.target.value)}
+          placeholder="New playlist name" aria-label="New playlist name" autocomplete="off" />
+        <button class="btn" type="submit" disabled={playlistBusy || !playlistName.trim()}>
+          {playlistBusy ? 'Creating' : 'Create playlist'}
+        </button>
+      </form>
       {acct && <AccountState status={acct} />}
 
       <div class="sect-head">
@@ -570,9 +695,20 @@ export function Library() {
   )
 }
 
-export function PlaylistPage({ id }) {
+ export function PlaylistPage({ id }) {
   const [list, setList] = useState(null)
   const [err, setErr] = useState('')
+  const [renameName, setRenameName] = useState('')
+  const [manageBusy, setManageBusy] = useState(false)
+  const queue = useQueue()
+  const playFrom = (startIndex = 0, shuffle = false) => {
+     const entry = queue.playPlaylist(list?.items || [], startIndex, shuffle)
+     if (entry) requestPlay(entry)
+  }
+  const shuffle = () => {
+    if (!list?.items.length) return
+    playFrom(Math.floor(Math.random() * list.items.length), true)
+  }
   const load = async () => {
     setErr('')
     try {
@@ -587,23 +723,73 @@ export function PlaylistPage({ id }) {
       await load()
     } catch (e) { setErr(e.message) }
   }
+  const rename = async (e) => {
+    e.preventDefault()
+    const name = renameName.trim()
+    if (!name || manageBusy) return
+    setManageBusy(true)
+    setErr('')
+    try {
+      await sendJSON(`/api/playlists/${id}`, 'PATCH', { name })
+      setRenameName('')
+      await load()
+    } catch (e2) { setErr(e2.message) }
+    setManageBusy(false)
+  }
+  const removeList = async () => {
+    if (manageBusy || !window.confirm(`Delete playlist "${list.name}" and its items?`)) return
+    setManageBusy(true)
+    setErr('')
+    try {
+      await sendJSON(`/api/playlists/${id}`, 'DELETE')
+      location.hash = '#/library'
+    } catch (e2) { setErr(e2.message); setManageBusy(false) }
+  }
+  const move = async (index, delta) => {
+    if (manageBusy) return
+    const items = movePlaylistItem(list.items, index, delta)
+    if (items === list.items) return
+    setManageBusy(true)
+    setErr('')
+    try {
+      await sendJSON(`/api/playlists/${id}`, 'PATCH', { video_ids: items.map(v => v.id) })
+      await load()
+    } catch (e2) { setErr(e2.message) }
+    setManageBusy(false)
+  }
   if (err) return <ErrorBox msg={err} onRetry={load} />
   if (list === null) return <SkeletonList rows={4} />
   if (!list) return <p class="empty">No such playlist.</p>
   return (
     <>
       <h2 class="vtitle">{list.name}</h2>
-      <p class="stats">{list.items.length} video{list.items.length === 1 ? '' : 's'}{
+      <p class="stats">{list.items.length} video{list.items.length === 1 ? '' : 's'} {
         list.synced ? ' · from your YouTube account' : ''}</p>
-      {list.items.length ? list.items.map(v => (
+      {!list.synced && list.name !== 'Watch later' && <>
+        <form class="addform" onSubmit={rename}>
+          <input value={renameName} onInput={e => setRenameName(e.target.value)}
+            placeholder="Rename playlist" aria-label="New playlist name" autocomplete="off" />
+          <button class="btn" type="submit" disabled={manageBusy || !renameName.trim()}>Rename</button>
+        </form>
+        <div class="playlist-actions">
+          <button class="chip" onClick={removeList} disabled={manageBusy}>Delete playlist</button>
+        </div>
+      </>}
+      {list.items.length > 0 && <div class="playlist-actions">
+        <button class="chip primary" onClick={() => playFrom(0)}>Play all</button>
+        <button class="chip" onClick={shuffle}>Shuffle</button>
+      </div>}
+      {list.items.length ? list.items.map((v, index) => (
         <div class="prow" key={v.id}>
-          <VideoCard v={v} />
-          {/* Ownership, not the name: a list the user made and called "Liked videos" keeps its
-              remove buttons, so the sync's "remove its videos first" stays doable. */}
-          {!list.synced && (
+          <VideoCard v={v} onPlay={() => playFrom(index)} />
+          {!list.synced && <>
+            <button aria-label={`Move ${v.title} up`} disabled={manageBusy || index === 0}
+              onClick={() => move(index, -1)}>↑</button>
+            <button aria-label={`Move ${v.title} down`} disabled={manageBusy || index === list.items.length - 1}
+              onClick={() => move(index, 1)}>↓</button>
             <button aria-label={`Remove ${v.title} from ${list.name}`}
               onClick={() => remove(v.id)}><Icon name="x" /></button>
-          )}
+          </>}
         </div>
       )) : <p class="empty">{list.synced
         ? 'Nothing liked yet. Press Sync Liked in Library.'
@@ -665,7 +851,69 @@ function applyLevel(hls, quality) {
   if (pick >= 0) hls.currentLevel = pick
 }
 
-export function Watch({ id }) {
+function VideoDescription({ text }) {
+  const [open, setOpen] = useState(false)
+  if (!text) return null
+  return (
+    <div>
+      <div class="playlist-actions">
+        <button class="chip" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide description' : 'Show description'}</button>
+      </div>
+      {open && <p class="meta-line description-text">
+        {descriptionSegments(text).map((segment, index) => segment.href
+          ? <a key={index} href={segment.href} target="_blank" rel="noopener noreferrer">{segment.text}</a>
+          : <span key={index}>{segment.text}</span>)}
+      </p>}
+    </div>
+  )
+}
+
+function SavePlaylistDialog({ video, onClose, onSaved }) {
+  const dialogRef = useRef(null)
+  const [lists, setLists] = useState(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const dialog = dialogRef.current
+    dialog?.showModal()
+    getJSON('/api/playlists')
+      .then(p => setLists(p.playlists.filter(pl => !pl.synced)))
+      .catch(e => setErr(e.message))
+    return () => dialog?.close()
+  }, [])
+  const save = async (playlist) => {
+    if (busy) return
+    setBusy(true)
+    setErr('')
+    try {
+      await sendJSON('/api/playlists', 'POST', {
+        playlist_id: playlist.id, video_id: video.id, title: video.title,
+        thumbnail: video.thumbnail, channel: video.channel, duration: video.duration,
+      })
+      onSaved(playlist.id, playlist.name)
+    } catch (e) { setErr(e.message); setBusy(false) }
+  }
+  return (
+    <dialog ref={dialogRef} onClose={onClose}>
+      <h3>Save to playlist</h3>
+      {err && <p role="alert">{err}</p>}
+      {lists === null && !err && <p>Loading playlists…</p>}
+      {lists?.length === 0 && <p>No local playlists yet. Create one in Library.</p>}
+      {lists?.map(playlist => {
+        const already = playlist.items.some(item => item.id === video.id)
+        return (
+          <button class="setrow" key={playlist.id} disabled={already || busy} onClick={() => save(playlist)}>
+            <span>{playlist.name}</span><span>{already ? 'Saved' : 'Save'}</span>
+          </button>
+        )
+      })}
+      <button class="btn" onClick={() => dialogRef.current?.close()}>Cancel</button>
+    </dialog>
+  )
+}
+
+export function Watch({ id, entryKey, autoplay = false, audioOnly = false }) {
+  const queue = useQueue()
   const [video, setVideo] = useState(null)
   const [segs, setSegs] = useState([])
   const [err, setErr] = useState('')
@@ -676,16 +924,27 @@ export function Watch({ id }) {
   const [quality, setQuality] = useState(savedQuality())
   const [quals, setQuals] = useState([360])
   const [hlsFailed, setHlsFailed] = useState(false)
-  const [saves, setSaves] = useState(null) // videoId -> {pid, name} across playlists
+  const [saves, setSaves] = useState(null) // videoId -> [{pid, name}] across local playlists
+  const [saveChooser, setSaveChooser] = useState(false)
+  const [saveTargetPid, setSaveTargetPid] = useState(null)
   const videoRef = useRef(null)
+  const watchMounted = useRef(true)
   const lastSaved = useRef(0)
   const resumed = useRef(false)
   const handled = useRef(new Set()) // segments already acted on in this mount
   const lastId = useRef('')
+  const endedHandled = useRef(false)
+  const autoPlaySrc = useRef('')
   const [busy, setBusy] = useState(false)
   const [alang, setAlang] = useState(savedAudioLang())
   const [alangs, setAlangs] = useState([]) // hls.js audio renditions, deduped by language
-  const [pop, setPop] = useState(null) // open control-row popover: 'q' | 'a' | 's'
+  const [captionTracks, setCaptionTracks] = useState([])
+  const [captionTrack, setCaptionTrack] = useState(null)
+  const [captionError, setCaptionError] = useState('')
+  const captionTrackRef = useRef(null)
+  const captionElRef = useRef(null)
+  captionTrackRef.current = captionTrack
+  const [pop, setPop] = useState(null) // open control-row popover: 'q' | 'a' | 's' | 'c'
   // custom player chrome
   const [playing, setPlaying] = useState(false)
   const [ctl, setCtl] = useState(true)
@@ -712,11 +971,41 @@ export function Watch({ id }) {
   const [pipOk, setPipOk] = useState(false)
   const audioRef = useRef(null)
   const audioModeRef = useRef(false)
+  const audioTransition = useRef(false) // route-driven audio-only mount
   const audioURL = useRef('') // prefetched audio-only playlist for this id
   const msPos = useRef(-9) // last Media Session position report
   audioModeRef.current = audioMode
   // The element playback and progress follow: <audio> in audio-only mode.
   const active = () => (audioModeRef.current ? audioRef.current : videoRef.current)
+  useEffect(() => {
+    const onPlay = (e) => {
+      if (e.detail?.id !== id || e.detail?.entryKey !== entryKey) return
+      const v = active()
+      if (!v) return
+      autoPlaySrc.current = v.currentSrc || v.src || autoPlaySrc.current
+      v.play().catch(err => {
+        if (err.name === 'AbortError') return
+        setPlaying(false)
+        setCtl(true)
+        setWaiting(false)
+        setToast({ text: 'Tap play to continue' })
+      })
+    }
+    addEventListener('lantube-play-request', onPlay)
+    return () => removeEventListener('lantube-play-request', onPlay)
+  }, [id, entryKey])
+
+  const queueInit = useRef('')
+  useEffect(() => {
+    const key = `${id}:${entryKey || ''}`
+    if (queueInit.current === key) return
+    queueInit.current = key
+    const result = queue.ensureWatch({ id }, entryKey)
+    if (result.entry && result.entry.id !== entryKey) location.hash = queueWatchHref(result.entry)
+  }, [id, entryKey])
+  useEffect(() => {
+    if (video) queue.updateVideo(video)
+  }, [video?.id])
 
   const load = async () => {
     const isNew = lastId.current !== id
@@ -732,6 +1021,10 @@ export function Watch({ id }) {
       handled.current = new Set()
       setAudioMode(false)
       setAlangs([])
+      setCaptionTracks([])
+      setCaptionTrack(null)
+      captionTrackRef.current = null
+      setCaptionError('')
       setPop(null)
       audioURL.current = ''
       msPos.current = -9
@@ -757,14 +1050,35 @@ export function Watch({ id }) {
   }
   useEffect(load, [id, quality])
 
+  // Caption discovery is metadata-only and independent of playback. A saved
+  // language is retried on a new video; absence is a caption status, not err.
+  useEffect(() => {
+    let cancelled = false
+    if (!video) return () => { cancelled = true }
+    const saved = savedCaptionLang()
+    getJSON(`/api/videos/${video.id}/captions`)
+      .then(p => {
+        if (cancelled) return
+        const tracks = Array.isArray(p.tracks) ? p.tracks : []
+        setCaptionTracks(tracks)
+        if (!saved || saved === 'off') return
+        const track = tracks.find(t => t.lang === saved)
+        if (!track) { setCaptionError('Captions unavailable'); return }
+        captionTrackRef.current = track
+        setCaptionTrack(track)
+      })
+      .catch(() => { if (!cancelled) setCaptionError('Captions unavailable') })
+    return () => { cancelled = true }
+  }, [video?.id])
+
   useEffect(() => {
     getJSON('/api/playlists')
       .then(p => {
-        const m = {}
-        for (const pl of p.playlists) for (const it of pl.items) if (!(it.id in m)) m[it.id] = { pid: pl.id, name: pl.name }
-        setSaves(m)
+        const next = savedPlaylistsByVideo(p.playlists.filter(pl => !pl.synced))
+        setSaves(next)
+        setSaveTargetPid(next[id]?.[0]?.pid ?? null)
       })
-      .catch(() => setSaves({}))
+      .catch(() => { setSaves({}); setSaveTargetPid(null) })
   }, [id])
 
   useEffect(() => {
@@ -777,7 +1091,7 @@ export function Watch({ id }) {
   const hlsId = useRef('')
   useEffect(() => {
     const v = videoRef.current
-    if (!video) return
+    if (!video || !v) return
     const mp4Url = `/api/stream/${video.id}?quality=${quality}`
     const resumeAfter = () => { // a src swap pauses the element; restore the play intent
       const wasPlaying = !v.paused && !v.ended
@@ -846,11 +1160,22 @@ export function Watch({ id }) {
     }
     if (native()) { v.src = url; return }
     setHlsFailed(true)
-  }, [id, quality, hlsFailed, video === null, alang])
+  }, [id, quality, hlsFailed, video === null, alang, err])
   useEffect(() => () => {
+    watchMounted.current = false
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null }
     if (audioHlsRef.current) { audioHlsRef.current.destroy(); audioHlsRef.current = null }
   }, [])
+
+  // Changing only LanTube's native text track must not reload/seek media or
+  // alter unrelated HLS subtitle tracks. Cleanup disables the old track on Off.
+  useEffect(() => {
+    const el = captionElRef.current
+    const track = el?.track
+    if (!track) return
+    track.mode = 'showing'
+    return () => { track.mode = 'disabled' }
+  }, [captionTrack?.id, video === null])
 
   useEffect(() => {
     const onHide = () => {
@@ -985,6 +1310,22 @@ export function Watch({ id }) {
     return () => removeEventListener('keydown', h)
   }, [])
 
+  const autoPlayNext = () => {
+    if (!autoplay || audioTransition.current || audioModeRef.current) return
+    const v = videoRef.current
+    if (!v) return
+    const src = v.currentSrc || v.src
+    if (!src || autoPlaySrc.current === src) return
+    autoPlaySrc.current = src
+    v.play().catch(err => {
+      if (autoPlaySrc.current !== src) return
+      if (err.name === 'AbortError') { autoPlaySrc.current = ''; return }
+      setPlaying(false)
+      setCtl(true)
+      setWaiting(false)
+      setToast({ text: 'Tap play to continue' })
+    })
+  }
   const togglePlay = () => {
     const v = active() // audio-only mode: the big button drives the <audio>
     if (!v) return
@@ -1117,6 +1458,25 @@ export function Watch({ id }) {
     saveProgress(id, Math.round(v.currentTime * 10) / 10)
   }
 
+  const handlePlay = (e) => {
+    endedHandled.current = false
+    onPlayEl(e)
+  }
+  const handleEnded = (e) => {
+    onPauseEl(e)
+    if (endedHandled.current) return
+    endedHandled.current = true
+    const next = queue.advance(entryKey || queue.current)
+    if (next) location.hash = queueWatchHref(next, true, audioModeRef.current)
+    else setToast({ text: 'Queue finished' })
+  }
+  const skip = () => {
+    endedHandled.current = true
+    const next = queue.advance(entryKey || queue.current)
+    if (next) location.hash = queueWatchHref(next, true, audioModeRef.current)
+    else setToast({ text: 'Queue finished' })
+  }
+
   const skipTo = (i, seg) => {
     const v = active()
     const end = Math.min(seg.end, v.duration || seg.end)
@@ -1186,7 +1546,8 @@ export function Watch({ id }) {
     setToast(null)
   }
 
-  const saved = saves && video && saves[video.id]
+  const savedEntries = saves && video ? (saves[video.id] || []) : []
+  const saved = savedEntries.find(e => e.pid === saveTargetPid) || savedEntries[0]
   const toggleSub = async () => {
     try {
       if (video.subscribed) await sendJSON('/api/subscriptions/' + video.channelId, 'DELETE')
@@ -1194,17 +1555,21 @@ export function Watch({ id }) {
       setVideo({ ...video, subscribed: !video.subscribed })
     } catch (e) { setToast({ text: 'Could not update subscription' }) }
   }
+  const recordSave = (pid, name) => {
+    setSaveTargetPid(pid)
+    setSaves(s => addSavedPlaylist(s || {}, video.id, pid, name))
+  }
   const toggleSave = async () => {
     try {
       if (saved) {
         await sendJSON(`/api/playlists/${saved.pid}/${video.id}`, 'DELETE')
-        setSaves(s => { const m = { ...s }; delete m[video.id]; return m })
+        setSaves(s => removeSavedPlaylist(s || {}, video.id, saved.pid))
       } else {
         const j = await sendJSON('/api/playlists', 'POST', {
           video_id: video.id, title: video.title, thumbnail: video.thumbnail,
           channel: video.channel, duration: video.duration,
         })
-        setSaves(s => ({ ...s, [video.id]: { pid: j.playlist, name: 'Watch later' } }))
+        recordSave(j.playlist, 'Watch later')
       }
     } catch (e) { setToast({ text: 'Could not save video' }) }
   }
@@ -1216,8 +1581,17 @@ export function Watch({ id }) {
     const v = videoRef.current, a = audioRef.current
     if (!audioMode) {
       if (!audioURL.current) {
-        try { audioURL.current = await fetchAudioURI(id) } catch { setToast({ text: 'Audio-only not available' }); return }
+        try { audioURL.current = await fetchAudioURI(id) } catch {
+          if (!watchMounted.current) return
+          if (audioTransition.current) {
+            audioTransition.current = false
+            autoPlayNext()
+          }
+          setToast({ text: 'Audio-only not available' })
+          return
+        }
       }
+      if (!watchMounted.current) return
       // Without an explicit playback session iOS 26 keeps the page ambient,
       // and ambient audio is suspended the moment the screen locks.
       try { if ('audioSession' in navigator) navigator.audioSession.type = 'playback' } catch {}
@@ -1241,6 +1615,10 @@ export function Watch({ id }) {
       a.play().catch(() => {
         audioModeRef.current = false
         setAudioMode(false)
+        if (audioTransition.current) {
+          audioTransition.current = false
+          autoPlayNext()
+        }
         setToast({ text: 'Could not start audio-only playback' })
       })
       setAudioMode(true)
@@ -1249,8 +1627,15 @@ export function Watch({ id }) {
     }
   }
 
+  useEffect(() => {
+    if (!audioOnly || !autoplay || !video) return
+    audioTransition.current = true
+    toggleAudio()
+  }, [video?.id, audioOnly, autoplay])
+
   const exitAudio = () => {
     audioModeRef.current = false
+    audioTransition.current = false
     clearTimeout(wd.current)
     try { if ('audioSession' in navigator) navigator.audioSession.type = 'auto' } catch {}
     const a = audioRef.current
@@ -1280,12 +1665,29 @@ export function Watch({ id }) {
   const curAlang = alang || wantAudioLang()
   const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
   const setRateTo = (r) => { videoRef.current.playbackRate = r; setRate(r) }
+  const chooseCaption = (track) => {
+    captionTrackRef.current = track
+    setCaptionTrack(track)
+    setCaptionError('')
+    setSavedCaptionLang(track ? track.lang : 'off')
+    setPop(null)
+  }
+  const onVideoError = () => {
+    if (audioModeRef.current || hlsRef.current) return
+    if (video.hls && !hlsFailed) { setHlsFailed(true); return }
+    setErr('Video playback failed')
+  }
+  const onAudioError = () => {
+    if (audioHlsRef.current || !audioModeRef.current) return
+    setErr('Audio-only playback failed')
+  }
 
   if (err) {
     return (
       <>
         <h2>Could not open video</h2>
         <ErrorBox msg={err} onRetry={load} />
+        <button class="chip" onClick={skip}>Skip to next</button>
       </>
     )
   }
@@ -1306,14 +1708,29 @@ export function Watch({ id }) {
         onMouseMove={poke}>
         <video ref={videoRef} playsinline preload="metadata"
           poster={video.thumbnail}
-          onTimeUpdate={tick} onLoadedMetadata={tick}
+          onTimeUpdate={tick} onLoadedMetadata={() => { tick(); autoPlayNext() }}
           onPlaying={() => { regMS(); setWaiting(false); poke() }}
-          onPlay={onPlayEl} onPause={onPauseEl} onEnded={onPauseEl}
-          onWaiting={() => setWaiting(true)} onClick={vidTap} />
+          onPlay={handlePlay} onPause={onPauseEl} onEnded={handleEnded}
+          onWaiting={() => setWaiting(true)} onError={onVideoError} onClick={vidTap}>
+        {captionTrack && (
+          <track key={captionTrack.id} ref={captionElRef} kind="subtitles" default={true}
+            src={`/api/videos/${video.id}/captions?track=${encodeURIComponent(captionTrack.id)}`}
+            srcLang={captionTrack.lang} label={captionTrack.name || captionTrack.lang}
+            onLoad={e => {
+              if (captionTrackRef.current?.id === captionTrack.id && e.currentTarget.track) e.currentTarget.track.mode = 'showing'
+            }}
+            onError={() => {
+              if (captionTrackRef.current?.id !== captionTrack.id) return
+              captionTrackRef.current = null
+              setCaptionTrack(null)
+              setCaptionError('Captions unavailable')
+            }} />
+        )}
+        </video>
         <audio ref={audioRef} style={{ display: 'none' }}
-          onTimeUpdate={tick} onLoadedMetadata={tick}
-          onPlaying={() => { regMS(); if (IS_IPHONE) armWd() }}
-          onPlay={onPlayEl} onPause={onPauseEl} onEnded={onPauseEl} />
+           onTimeUpdate={tick} onLoadedMetadata={tick}
+           onPlaying={() => { regMS(); if (IS_IPHONE) armWd() }}
+           onPlay={handlePlay} onPause={onPauseEl} onEnded={handleEnded} onError={onAudioError} />
         {waiting && <span class="ring" aria-hidden="true" />}
         <button class="bigctl" aria-label={playing ? 'Pause' : 'Play'} onClick={togglePlay}>
           <Icon name={playing ? 'pause' : 'play'} filled />
@@ -1357,6 +1774,27 @@ export function Watch({ id }) {
                     {QUALITIES.map(q => quals.includes(q) && (
                       <button key={q} aria-pressed={q === quality} class={q === quality ? 'setbtn active' : 'setbtn'}
                         onClick={() => { setSavedQuality(q); setQuality(q) }}>{q}p</button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </span>
+          )}
+          {(captionTracks.length > 0 || captionError) && (
+            <span class="ctlw">
+              <button class="ctl" aria-haspopup="true" aria-expanded={pop === 'c'} aria-label="Captions"
+                onClick={() => { setPop(pop === 'c' ? null : 'c'); poke() }}>CC</button>
+              {pop === 'c' && (
+                <div class="setmenu" role="group" aria-label="Captions">
+                  <div class="setchips">
+                    <button aria-pressed={!captionTrack} class={!captionTrack ? 'setbtn active' : 'setbtn'}
+                      onClick={() => chooseCaption(null)}>Off</button>
+                    {captionTracks.map(t => (
+                      <button key={t.id} aria-pressed={captionTrack?.id === t.id}
+                        class={captionTrack?.id === t.id ? 'setbtn active' : 'setbtn'}
+                        onClick={() => chooseCaption(t)}>
+                        {t.name || t.lang}{t.automatic ? ' (auto)' : ''}
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -1441,9 +1879,10 @@ export function Watch({ id }) {
             Skip {SB_LABELS[ask.s.category] || ask.s.category}
           </button>
         )}
-      </div>
-      {audioMode && <p class="meta-line">Keeps playing when the screen locks or the app goes to the background.</p>}
-      {busy && <p class="meta-line">Switching quality</p>}
+       </div>
+       {captionError && <p class="meta-line" role="status">{captionError}</p>}
+       {audioMode && <p class="meta-line">Keeps playing when the screen locks or the app goes to the background.</p>}
+       {busy && <p class="meta-line">Switching quality</p>}
       <h2 class="vtitle">{video.title}</h2>
       <p class="stats">
         {fmtViews(video.viewCount)} views · {fmtDur(video.duration)}
@@ -1461,7 +1900,7 @@ export function Watch({ id }) {
           {video.channelId
             ? <a class="chname" href={`#/channel/${video.channelId}`}>{video.channel}</a>
             : <span class="chname">{video.channel}</span>}
-          <button class={saved ? 'chip' : 'chip primary'} onClick={toggleSave}>{saved ? 'Saved' : 'Save'}</button>
+          <button class={saved ? 'chip' : 'chip primary'} onClick={toggleSave}>{saved ? `Saved to ${saved.name}` : 'Save'}</button>
           {video.channelId && (
             <button class={video.subscribed ? 'chip' : 'chip primary'} onClick={toggleSub}
               aria-pressed={video.subscribed}>
@@ -1470,6 +1909,28 @@ export function Watch({ id }) {
           )}
         </div>
       )}
+      <div class="playlist-actions">
+        <button class="chip" onClick={() => setSaveChooser(true)}>Save to…</button>
+      </div>
+      {saveChooser && video && <SavePlaylistDialog video={video}
+        onClose={() => setSaveChooser(false)}
+        onSaved={(pid, name) => {
+          recordSave(pid, name)
+          setSaveChooser(false)
+          setToast({ text: `Saved to ${name}` })
+        }} />}
+      <QueueActions video={video} />
+      <VideoDescription text={video.description} />
+      {Array.isArray(video.chapters) && video.chapters.length > 0 && <div class="chapters">
+        <h3>Chapters</h3>
+        {video.chapters.map((chapter, index) => <button class="setrow" key={`${chapter.start_time}-${index}`} onClick={() => {
+          const media = active()
+          if (media) media.currentTime = chapter.start_time
+        }}>
+          <span>{fmtDur(chapter.start_time)}</span>
+          <span>{chapter.title || `Chapter ${index + 1}`}</span>
+        </button>)}
+      </div>}
       {segs.length > 0 && (
         <button class="sb-line" onClick={() => document.dispatchEvent(new Event('open-settings'))}>
           <Icon name="shield" />

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -133,7 +134,7 @@ func handleFeed(store *Store) http.HandlerFunc {
 	}
 }
 
-// handlePlaylists: GET all lists, POST save {video_id, title…}, DELETE /{playlistID}/{videoID}.
+// handlePlaylists manages local lists and the existing save-to-Watch-later flow.
 func handlePlaylists(store *Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -150,14 +151,52 @@ func handlePlaylists(store *Store) http.HandlerFunc {
 		case http.MethodPost:
 			r.Body = http.MaxBytesReader(w, r.Body, 4096)
 			var body struct {
-				VideoID   string  `json:"video_id"`
-				Name      string  `json:"name"`
-				Title     string  `json:"title"`
-				Thumbnail string  `json:"thumbnail"`
-				Channel   string  `json:"channel"`
-				Duration  float64 `json:"duration"`
+				PlaylistID int64   `json:"playlist_id"`
+				VideoID    string  `json:"video_id"`
+				Name       string  `json:"name"`
+				Title      string  `json:"title"`
+				Thumbnail  string  `json:"thumbnail"`
+				Channel    string  `json:"channel"`
+				Duration   float64 `json:"duration"`
 			}
-			if json.NewDecoder(r.Body).Decode(&body) != nil || !validVideoID(body.VideoID) {
+			if json.NewDecoder(r.Body).Decode(&body) != nil {
+				httpErr(w, http.StatusBadRequest, "invalid playlist request")
+				return
+			}
+			if body.PlaylistID != 0 {
+				if body.PlaylistID < 0 || !validVideoID(body.VideoID) {
+					httpErr(w, http.StatusBadRequest, "invalid playlist or video id")
+					return
+				}
+				it := playlistItem{
+					ID: body.VideoID, Title: clampStr(body.Title, 200), Thumbnail: clampURL(body.Thumbnail),
+					Channel: clampStr(body.Channel, 100), Duration: body.Duration,
+				}
+				if it.Title == "" {
+					it.Title = body.VideoID
+				}
+				if err := store.addLocalPlaylistItem(body.PlaylistID, it, time.Now()); err != nil {
+					playlistError(w, err)
+					return
+				}
+				writeJSON(w, map[string]any{"ok": true, "playlist": body.PlaylistID})
+				return
+			}
+			if body.VideoID == "" {
+				name, err := normalizePlaylistName(body.Name)
+				if err != nil {
+					playlistError(w, err)
+					return
+				}
+				pid, err := store.createLocalPlaylist(name, time.Now())
+				if err != nil {
+					playlistError(w, err)
+					return
+				}
+				writeJSON(w, map[string]any{"ok": true, "playlist": pid})
+				return
+			}
+			if !validVideoID(body.VideoID) {
 				httpErr(w, http.StatusBadRequest, "invalid video id")
 				return
 			}
@@ -174,32 +213,88 @@ func handlePlaylists(store *Store) http.HandlerFunc {
 				return
 			}
 			it := playlistItem{
-				ID:    body.VideoID,
-				Title: clampStr(body.Title, 200), Thumbnail: clampURL(body.Thumbnail),
+				ID: body.VideoID, Title: clampStr(body.Title, 200), Thumbnail: clampURL(body.Thumbnail),
 				Channel: clampStr(body.Channel, 100), Duration: body.Duration,
 			}
 			if it.Title == "" {
 				it.Title = body.VideoID
 			}
-			if err := store.addToPlaylist(pid, it, time.Now()); err != nil {
-				httpErr(w, 500, "store error")
+			// Keep the legacy name-based save idempotent; ownership is checked by addLocalPlaylistItem.
+			if err := store.addLocalPlaylistItem(pid, it, time.Now()); err != nil && !errors.Is(err, errPlaylistItemExists) {
+				playlistError(w, err)
 				return
 			}
 			writeJSON(w, map[string]any{"ok": true, "playlist": pid})
-		case http.MethodDelete:
+		case http.MethodPatch:
 			pid, err := strconv.ParseInt(r.PathValue("pid"), 10, 64)
-			if err != nil || !validVideoID(r.PathValue("videoID")) {
-				httpErr(w, http.StatusBadRequest, "invalid playlist or video id")
+			if err != nil || pid <= 0 {
+				httpErr(w, http.StatusBadRequest, "invalid playlist id")
 				return
 			}
-			if err := store.removeFromPlaylist(pid, r.PathValue("videoID")); err != nil {
-				httpErr(w, 500, "store error")
+			// A reorder contains every video ID, so allow the same bounded payload as library import.
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+			var body struct {
+				Name     *string   `json:"name"`
+				VideoIDs *[]string `json:"video_ids"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || (body.Name == nil) == (body.VideoIDs == nil) {
+				httpErr(w, http.StatusBadRequest, "expected name or video_ids")
+				return
+			}
+			if body.Name != nil {
+				name, err := normalizePlaylistName(*body.Name)
+				if err != nil {
+					playlistError(w, err)
+					return
+				}
+				err = store.renameLocalPlaylist(pid, name)
+				if err != nil {
+					playlistError(w, err)
+					return
+				}
+			} else if err := store.reorderLocalPlaylist(pid, *body.VideoIDs); err != nil {
+				playlistError(w, err)
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true})
+		case http.MethodDelete:
+			pid, err := strconv.ParseInt(r.PathValue("pid"), 10, 64)
+			if err != nil || pid <= 0 {
+				httpErr(w, http.StatusBadRequest, "invalid playlist id")
+				return
+			}
+			videoID := r.PathValue("videoID")
+			if videoID != "" {
+				if !validVideoID(videoID) {
+					httpErr(w, http.StatusBadRequest, "invalid video id")
+					return
+				}
+				err = store.removeLocalPlaylistItem(pid, videoID)
+			} else {
+				err = store.deleteLocalPlaylist(pid)
+			}
+			if err != nil {
+				playlistError(w, err)
 				return
 			}
 			writeJSON(w, map[string]any{"ok": true})
 		default:
 			httpErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		}
+	}
+}
+
+func playlistError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errPlaylistNotFound):
+		httpErr(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, errPlaylistExists), errors.Is(err, errPlaylistItemExists),
+		errors.Is(err, errPlaylistSynced), errors.Is(err, errPlaylistReserved):
+		httpErr(w, http.StatusConflict, err.Error())
+	case errors.Is(err, errInvalidPlaylistName), errors.Is(err, errPlaylistMembership):
+		httpErr(w, http.StatusBadRequest, err.Error())
+	default:
+		httpErr(w, http.StatusInternalServerError, "store error")
 	}
 }
 

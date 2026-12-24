@@ -162,7 +162,12 @@ a.v small{
 }
 a.v small.chan{color:var(--ink2)}
 .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 8px;padding:0 8px 4px}
-.grid a.v{padding:0 8px 12px}
+.grid>.vcard{padding:0 8px 12px}
+.grid>.vcard>a.v{padding:0}
+.vcard{min-width:0}
+.queue-actions{display:flex;flex-wrap:wrap;gap:4px;padding:0 var(--pad) 16px}
+.queue-actions .chip{min-height:32px;padding:0 8px;font-size:12px}
+.vcard>.queue-actions{padding-top:0}
 
 /* status copy */
 .err{
@@ -287,6 +292,12 @@ a.v small.chan{color:var(--ink2)}
 }
 .sb-line svg{width:18px;height:18px;color:var(--mut)}
 .sb-line b{font-weight:500;font-variant-numeric:tabular-nums}
+.description-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.description-text a{color:inherit;text-decoration:underline}
+.chapters{padding:0 var(--pad) 16px}
+.chapters h3{font-size:14px;padding:8px 0}
+.chapters .setrow{width:100%;padding:8px 0;text-align:left}
+.chapters .setrow>span:first-child{min-width:48px;color:var(--mut);font-variant-numeric:tabular-nums}
 
 .toast{
   position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--nav-h) + 12px);z-index:6;
@@ -351,9 +362,24 @@ section > h3{display:flex;align-items:baseline;gap:8px;padding:8px var(--pad)}
 section > h3 .count{font:12px/16px var(--mono);color:var(--mut);font-variant-numeric:tabular-nums}
 section > h3 small{font-size:12px;line-height:16px;font-weight:400;color:var(--mut)}
 .prow{display:flex;align-items:center;padding-right:8px}
-.prow a{flex:1;min-width:0}
-.prow button{min-width:40px;min-height:40px;padding:9px;border-radius:50%;color:var(--mut)}
-.prow button svg{width:18px;height:18px}
+.prow>a,.prow>.vcard,.prow>.hrow{flex:1;min-width:0}
+.prow>button{min-width:40px;min-height:40px;padding:9px;border-radius:50%;color:var(--mut)}
+.prow>button svg{width:18px;height:18px}
+.prow .queue-actions{padding:0 0 8px}
+.hrow>.vcard{width:100%}
+.playlist-actions{display:flex;gap:8px;padding:0 var(--pad) 16px}
+.queue-list{display:grid;gap:8px;padding:0 var(--pad) 20px}
+.queue-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding:8px;border:1px solid var(--hair);border-radius:12px;background:var(--surface)}
+.queue-main{display:flex;align-items:center;gap:10px;min-width:0;color:inherit;text-decoration:none}
+.queue-main img{width:80px;aspect-ratio:16/9;object-fit:cover;border-radius:8px;flex:none}
+.queue-copy{display:grid;gap:2px;min-width:0}
+.queue-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.queue-copy small{color:var(--mut);font-size:12px}
+.queue-main em{font-style:normal;color:var(--red);font-size:11px;white-space:nowrap}
+.queue-controls{display:flex;gap:2px}
+.queue-controls button{min-width:36px;min-height:40px;padding:6px;border-radius:8px;color:var(--ink2);font-size:18px}
+.queue-controls button svg{width:18px;height:18px}
+.queue-controls button:disabled{opacity:.35}
 
 /* home sections, history rows, account state */
 .spin{animation:spin 1s linear infinite}
@@ -381,7 +407,9 @@ dialog .acct{padding:0 0 8px}
   overscroll-behavior-x:contain;scroll-snap-type:x proximity;scrollbar-width:none
 }
 .shelf::-webkit-scrollbar{display:none}
-.shelf>a.v{flex:0 0 62%;max-width:280px;padding:0 0 14px;scroll-snap-align:start}
+.shelf>.vcard{flex:0 0 62%;max-width:280px;padding:0 0 14px;scroll-snap-align:start}
+.shelf>.vcard>a.v{padding:0}
+.shelf>.vcard>.queue-actions{padding:0 0 8px}
 .shelf>a.pl{flex:0 0 44%;max-width:190px;padding:0 0 14px;scroll-snap-align:start;color:inherit;text-decoration:none}
 .pl .cover{
   position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;

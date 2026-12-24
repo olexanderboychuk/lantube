@@ -86,3 +86,5 @@ export function savedQuality() {
 export function setSavedQuality(q) { localStorage.setItem('quality', String(q)) }
 export function savedAudioLang() { return localStorage.getItem('audio-lang') || '' }
 export function setSavedAudioLang(l) { localStorage.setItem('audio-lang', l) }
+export function savedCaptionLang() { return localStorage.getItem('caption-lang') || '' }
+export function setSavedCaptionLang(lang) { localStorage.setItem('caption-lang', lang || 'off') }
